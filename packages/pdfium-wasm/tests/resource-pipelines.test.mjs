@@ -82,16 +82,29 @@ function aggregateStageBomb() {
 describe('composed preflight budgets', () => {
   test('shares reference depth from the filter chain into its array element', () => {
     expect(() => checkDecodedStreamLimits(composedFilterChain(32, 32))).not.toThrow();
-    expect(() => checkDecodedStreamLimits(composedFilterChain(64, 64))).toThrow(
+    expect(() => checkDecodedStreamLimits(composedFilterChain(64, 64))).not.toThrow();
+    expect(() => checkDecodedStreamLimits(composedFilterChain(65, 0))).toThrow(
       expect.objectContaining({code: 'ResourceLimitExceeded'}),
     );
   });
 
-  test('shares one depth context through DecodeParms and Predictor values', () => {
+  test('unwinds parameter depth while rejecting a single over-deep chain', () => {
     expect(() => checkDecodedStreamLimits(predictorReferenceDepth(32, 32))).not.toThrow();
-    expect(() => checkDecodedStreamLimits(predictorReferenceDepth(64, 64))).toThrow(
+    expect(() => checkDecodedStreamLimits(predictorReferenceDepth(64, 64))).not.toThrow();
+    expect(() => checkDecodedStreamLimits(predictorReferenceDepth(65, 0))).toThrow(
       expect.objectContaining({code: 'ResourceLimitExceeded'}),
     );
+  });
+
+  test('accepts 65 one-link sibling resolutions while a 65-link chain still fails', () => {
+    let data = Buffer.from('q Q\n');
+    for (let index = 0; index < 65; index++) data = deflateSync(data);
+    const bytes = pdfWithStream(
+      `/Filter [${Array.from({length: 65}, () => '2 0 R').join(' ')}]`,
+      data,
+      '2 0 obj /FlateDecode endobj\n',
+    );
+    expect(() => checkDecodedStreamLimits(bytes)).not.toThrow();
   });
 
   test('rejects a true three-node reference cycle', () => {

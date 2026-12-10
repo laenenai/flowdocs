@@ -460,6 +460,33 @@
       "notes": "BI attributes reach ID but no EOL+EI+delimiter exists; parsing must fail closed."
     },
     {
+      "id": "object-stream-members-stream-dictionary",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-member-dictionary.pdf",
+      "bytes": 662,
+      "sha256": "146dc3d7d7676317414181c961c4353363191c6ce0c26f8aad4d224f9fd9a9d5",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid packed Length integer and Flate name resolve into a normal content stream; document must open/render."
+    },
+    {
+      "id": "object-stream-extra-header-pair",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-extra-pair.pdf",
+      "bytes": 634,
+      "sha256": "a665e0b04266179a1f6e171adbb6262007878902fe1f06eb8d37584d432187a9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Header contains two pairs despite N=1; exact 2N accounting rejects it."
+    },
+    {
+      "id": "object-stream-offset-past-end",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-offset-past-end.pdf",
+      "bytes": 633,
+      "sha256": "92391056ec77a7014385060cad51cd141fc419ec70b26270289f09525255773b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Member offset 9999 exceeds the decoded ObjStm length and must fail closed."
+    },
+    {
       "id": "object-stream-large-n",
       "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-bomb.pdf",
       "bytes": 635,

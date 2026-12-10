@@ -24,14 +24,16 @@ function malformed(message) {
 }
 
 class BoundedOutput {
-  constructor(cap) {
+  constructor(cap, onOutput) {
     if (!Number.isSafeInteger(cap) || cap < 0) malformed('decoder output cap is invalid');
     this.cap = cap;
+    this.onOutput = onOutput;
     this.length = 0;
     this.bytes = new Uint8Array(Math.min(cap, 64 * 1024));
   }
 
   reserve(amount) {
+    if (this.onOutput !== undefined) this.onOutput(amount);
     if (!Number.isSafeInteger(amount) || amount < 0 || this.length + amount > this.cap) {
       throw new ResourceLimitError(`decoded stream exceeds ${this.cap} bytes`);
     }
@@ -60,8 +62,8 @@ class BoundedOutput {
   }
 }
 
-export function decodeFlateBounded(input, cap = DEFAULT_STREAM_CAP, pako) {
-  const output = new BoundedOutput(cap);
+export function decodeFlateBounded(input, cap = DEFAULT_STREAM_CAP, pako, onOutput) {
+  const output = new BoundedOutput(cap, onOutput);
   const inflater = new pako.Inflate({chunkSize: 64 * 1024});
   inflater.onData = (chunk) => output.write(chunk);
   let completed;
@@ -81,8 +83,8 @@ function asciiWhitespace(byte) {
   return byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
 }
 
-export function decodeAsciiHexBounded(input, cap = DEFAULT_STREAM_CAP) {
-  const output = new BoundedOutput(cap);
+export function decodeAsciiHexBounded(input, cap = DEFAULT_STREAM_CAP, onOutput) {
+  const output = new BoundedOutput(cap, onOutput);
   let high = -1;
   let ended = false;
   for (const byte of input) {
@@ -110,8 +112,8 @@ export function decodeAsciiHexBounded(input, cap = DEFAULT_STREAM_CAP) {
   return output.finish();
 }
 
-export function decodeAscii85Bounded(input, cap = DEFAULT_STREAM_CAP) {
-  const output = new BoundedOutput(cap);
+export function decodeAscii85Bounded(input, cap = DEFAULT_STREAM_CAP, onOutput) {
+  const output = new BoundedOutput(cap, onOutput);
   const group = [];
   let position = 0;
   while (position < input.length && asciiWhitespace(input[position])) position++;
@@ -163,8 +165,8 @@ export function decodeAscii85Bounded(input, cap = DEFAULT_STREAM_CAP) {
   return output.finish();
 }
 
-export function decodeLzwBounded(input, cap = DEFAULT_STREAM_CAP, earlyChange = 1) {
-  const output = new BoundedOutput(cap);
+export function decodeLzwBounded(input, cap = DEFAULT_STREAM_CAP, earlyChange = 1, onOutput) {
+  const output = new BoundedOutput(cap, onOutput);
   const prefix = new Uint16Array(4096);
   const suffix = new Uint8Array(4096);
   const stack = new Uint16Array(4096);
@@ -244,8 +246,8 @@ export function decodeLzwBounded(input, cap = DEFAULT_STREAM_CAP, earlyChange = 
   return output.finish();
 }
 
-export function decodeRunLengthBounded(input, cap = DEFAULT_STREAM_CAP) {
-  const output = new BoundedOutput(cap);
+export function decodeRunLengthBounded(input, cap = DEFAULT_STREAM_CAP, onOutput) {
+  const output = new BoundedOutput(cap, onOutput);
   let position = 0;
   while (position < input.length) {
     const length = input[position++];
@@ -267,7 +269,7 @@ export function decodeRunLengthBounded(input, cap = DEFAULT_STREAM_CAP) {
   return malformed('RunLength stream has no end marker');
 }
 
-export function applyPredictorBounded(input, parameters, cap = DEFAULT_STREAM_CAP) {
+export function applyPredictorBounded(input, parameters, cap = DEFAULT_STREAM_CAP, onOutput) {
   const {predictor, colors, columns, bitsPerComponent} = parameters;
   if (!Number.isSafeInteger(cap) || cap < 0) malformed('predictor output cap is invalid');
   if (predictor === 1) return input.slice();
@@ -319,6 +321,7 @@ export function applyPredictorBounded(input, parameters, cap = DEFAULT_STREAM_CA
           write(row, sample, (read(row, sample) + read(row, sample - colors)) & mask);
         }
       }
+      if (onOutput !== undefined) onOutput(rowBytes);
     }
     return output;
   }
@@ -367,6 +370,7 @@ export function applyPredictorBounded(input, parameters, cap = DEFAULT_STREAM_CA
       }
       output[outputAt] = (encoded + prediction) & 0xff;
     }
+    if (onOutput !== undefined) onOutput(rowBytes);
   }
   return output;
 }

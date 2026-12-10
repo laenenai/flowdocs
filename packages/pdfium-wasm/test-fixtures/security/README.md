@@ -37,6 +37,9 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `missing-length-reference.pdf` | Indirect `/Length` points to an absent object; must fail closed. |
 | `deep-nesting.pdf` | Four thousand nested arrays; must hit the depth guard before PDFium. |
 | `object-stream.pdf` | A valid Flate object stream and xref stream; both must pass bounded preflight. |
+| `object-stream-member-dictionary.pdf` | A valid document whose content stream `/Length` integer and `/Filter` name live only as ObjStm members; both resolve and the page renders. |
+| `object-stream-extra-pair.pdf` | `/N 1` with two header pairs; exact `2N` accounting rejects before PDFium. |
+| `object-stream-offset-past-end.pdf` | A member offset beyond the decoded ObjStm body; fails closed before PDFium. |
 | `xref-stream.pdf` | A valid Flate xref stream without an object stream; must pass and render. |
 | `corrupt-length.pdf` | A wrong direct `/Length` splits the stream; must fail closed. |
 | `missing-length.pdf` | A stream with no `/Length`; must fail closed. |
@@ -73,7 +76,7 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 60 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 63 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The
@@ -91,17 +94,21 @@ byte-compares it with in-memory synthesis; it is ignored by git and excluded
 from the provenance fixture list.
 
 Preflight work is bounded independently of decoded bytes: at most 200,000 object
-definitions including ObjStm members, 64 indirect references per composed
+definitions including ObjStm members, 64 indirect references per active composed
 `/Length`/`/Filter`/`/DecodeParms` path, 4096 xref sections (including indirect
 xref types), 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
-nested arrays/dictionaries. Every intermediate decode-stage output counts toward
-the 256 MiB aggregate, including images nested in decoded content. Reference ids are
-visited only on their active lookup path, so sibling/diamond reuse is valid while
-true cycles fail. Filtered-EI candidates use independent resolution and aggregate
-sandboxes, commit only accepted work, and cap both 64 attempts and 256 MiB total
-candidate work. Excess and unexpected stack/depth failures become
-`OpenFailed` without handing the document to PDFium. Every 60-file fixture stays
-below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
+nested arrays/dictionaries. ObjStm headers require exactly `2N` integers and
+strictly increasing in-range offsets; only then do bounded lazy member views
+become resolvable, with later valid packed definitions replacing earlier views.
+Every intermediate decode-stage output counts toward the 256 MiB aggregate,
+including images nested in decoded content. Reference ids and depth unwind
+together, so sibling/diamond reuse is valid while one 65-link chain or true cycle
+fails. All filtered-EI candidates in a document share 64 attempts and 256 MiB of
+attempted output work, including decoder output emitted before failure. Candidates
+use independent resolution and aggregate sandboxes; rejected work stays off the
+live aggregate but still consumes the document-wide work budget. Excess and
+unexpected stack/depth failures become `OpenFailed` without handing the document
+to PDFium. Every 63-file fixture stays below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
 cases are synthesized in memory because literal object headers cannot fit that
 fixture-size ceiling; the compact `deep-reference.pdf` and `xref-chain.pdf` files
 cover the persistent graph fixtures.

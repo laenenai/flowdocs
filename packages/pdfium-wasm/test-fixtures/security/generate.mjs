@@ -403,15 +403,30 @@ function encryptedStream() {
   });
 }
 
-function xrefStreamDocument(withObjectStream) {
+function xrefStreamDocument(withObjectStream, memberStreamDictionary = false) {
   const pdf = new PdfBuilder();
   const root = pdf.reserve();
   const pages = pdf.reserve();
   const page = pdf.reserve();
-  const content = pdf.addStream('', 'q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n');
+  const content = memberStreamDictionary
+    ? pdf.reserve()
+    : pdf.addStream('', 'q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n');
   const objectStream = withObjectStream ? pdf.reserve() : null;
   const resources = withObjectStream ? pdf.reserve() : null;
+  const lengthMember = memberStreamDictionary ? pdf.reserve() : null;
+  const filterMember = memberStreamDictionary ? pdf.reserve() : null;
   const xref = pdf.reserve();
+  const packedNumbers = [resources, lengthMember, filterMember].filter((value) => value !== null);
+  const compressedPageData = memberStreamDictionary
+    ? deflateSync(Buffer.from('q 0.12 0.38 0.72 rg 36 660 240 72 re f Q\n'))
+    : null;
+  if (memberStreamDictionary) {
+    pdf.set(content, Buffer.concat([
+      Buffer.from(`<< /Length ${lengthMember} 0 R /Filter ${filterMember} 0 R >>\nstream\n`, 'latin1'),
+      compressedPageData,
+      Buffer.from('\nendstream', 'latin1'),
+    ]));
+  }
   pdf.set(root, `<< /Type /Catalog /Pages ${pages} 0 R >>`);
   pdf.set(page,
     `<< /Type /Page /Parent ${pages} 0 R /MediaBox [0 0 612 792] ` +
@@ -423,7 +438,7 @@ function xrefStreamDocument(withObjectStream) {
   const offsets = [0];
   let offset = chunks[0].length;
   for (let number = 1; number < pdf.objects.length; number++) {
-    if (number === xref || number === objectStream || number === resources) continue;
+    if (number === xref || number === objectStream || packedNumbers.includes(number)) continue;
     const body = Buffer.from(pdf.objects[number], 'latin1');
     const prefix = Buffer.from(`${number} 0 obj\n`, 'latin1');
     const suffix = Buffer.from('\nendobj\n', 'latin1');
@@ -434,13 +449,28 @@ function xrefStreamDocument(withObjectStream) {
 
   const compressed = [];
   if (withObjectStream) {
-    const header = Buffer.from(`${resources} 0 `, 'latin1');
-    const value = Buffer.from('<< >>', 'latin1');
-    const bytes = Buffer.concat([header, value]);
+    const members = memberStreamDictionary
+      ? [
+        {number: resources, value: '<< >>'},
+        {number: lengthMember, value: String(compressedPageData.length)},
+        {number: filterMember, value: '/FlateDecode'},
+      ]
+      : [{number: resources, value: '<< >>'}];
+    let memberOffset = 0;
+    const pairs = [];
+    const values = [];
+    for (const [index, member] of members.entries()) {
+      pairs.push(`${member.number} ${memberOffset} `);
+      values.push(member.value);
+      compressed.push({number: member.number, objectStream, index});
+      memberOffset += Buffer.byteLength(member.value, 'latin1');
+    }
+    const header = Buffer.from(pairs.join(''), 'latin1');
+    const bytes = Buffer.concat([header, ...values.map((value) => Buffer.from(value, 'latin1'))]);
     const data = deflateSync(bytes);
     const body = Buffer.concat([
       Buffer.from(
-        `<< /Type /ObjStm /N 1 /First ${header.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+        `<< /Type /ObjStm /N ${members.length} /First ${header.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
         'latin1',
       ),
       data,
@@ -451,7 +481,6 @@ function xrefStreamDocument(withObjectStream) {
     offsets[objectStream] = offset;
     chunks.push(prefix, body, suffix);
     offset += prefix.length + body.length + suffix.length;
-    compressed.push({number: resources, objectStream, index: 0});
   }
 
   const xrefOffset = offset;
@@ -487,6 +516,21 @@ function xrefStreamDocument(withObjectStream) {
   chunks.push(prefix, body, Buffer.from('\nendobj\n', 'latin1'));
   chunks.push(Buffer.from(`startxref\n${xrefOffset}\n%%EOF\n`, 'latin1'));
   return Buffer.concat(chunks);
+}
+
+function objectStreamMemberDictionary() {
+  return xrefStreamDocument(true, true);
+}
+
+function invalidObjectStream(kind) {
+  const decoded = Buffer.from(kind === 'extra-pair' ? '6 0 7 0 << >>' : '6 9999 << >>');
+  const first = decoded.indexOf('<<');
+  return document({objects({pdf}) {
+    pdf.addStream(
+      `/Type /ObjStm /N 1 /First ${first} /Filter /FlateDecode`,
+      deflateSync(decoded),
+    );
+  }});
 }
 
 function deepReference() {
@@ -1108,6 +1152,24 @@ const FIXTURES = [
     file: 'inline-missing-ei.pdf',
     bytes: inlineMissingEi(),
     notes: 'BI attributes reach ID but no EOL+EI+delimiter exists; parsing must fail closed.',
+  },
+  {
+    id: 'object-stream-members-stream-dictionary',
+    file: 'object-stream-member-dictionary.pdf',
+    bytes: objectStreamMemberDictionary(),
+    notes: 'Valid packed Length integer and Flate name resolve into a normal content stream; document must open/render.',
+  },
+  {
+    id: 'object-stream-extra-header-pair',
+    file: 'object-stream-extra-pair.pdf',
+    bytes: invalidObjectStream('extra-pair'),
+    notes: 'Header contains two pairs despite N=1; exact 2N accounting rejects it.',
+  },
+  {
+    id: 'object-stream-offset-past-end',
+    file: 'object-stream-offset-past-end.pdf',
+    bytes: invalidObjectStream('past-end'),
+    notes: 'Member offset 9999 exceeds the decoded ObjStm length and must fail closed.',
   },
   {
     id: 'object-stream-large-n',

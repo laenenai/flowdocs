@@ -50,7 +50,7 @@ describe('inline image discovery', () => {
       Buffer.from('\nEI Q\n', 'latin1'),
     ]);
     const started = performance.now();
-    expect(() => checkDecodedStreamLimits(contentPdf(content))).toThrow(/64 tries|candidate work/);
+    expect(() => checkDecodedStreamLimits(contentPdf(content))).toThrow(/candidate count exceeds 64|candidate work/);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 

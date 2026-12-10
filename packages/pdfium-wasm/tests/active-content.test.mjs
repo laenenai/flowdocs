@@ -169,7 +169,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(60);
+    expect(provenance.fixtures).toHaveLength(63);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -417,6 +417,26 @@ describe('resource limits fail closed with a typed error', () => {
       doc.free();
     }
   });
+
+  test('opens and renders a content stream whose Length and Filter are ObjStm members', () => {
+    const doc = facade.open_document(fixture('object-stream-member-dictionary.pdf'));
+    try {
+      expect(doc.page_count()).toBe(1);
+      const info = doc.page_info(0);
+      const rgba = doc.render_tile(0, info.crop_box, 0.25, 0);
+      expect(rgba.some((byte, index) => index % 4 !== 3 && byte !== 255)).toBe(true);
+    } finally {
+      doc.free();
+    }
+  });
+
+  test.each(['object-stream-extra-pair.pdf', 'object-stream-offset-past-end.pdf'])(
+    'fails closed on invalid ObjStm member headers before PDFium: %s',
+    (name) => {
+      expect(() => facade.open_document(fixture(name))).toThrow(/^OpenFailed: /);
+      expect(pdfiumOpenCalls, 'PDFium must not open invalid packed members').toBe(0);
+    },
+  );
 
   test('opens a valid independently packed LZW EarlyChange zero stream', () => {
     const doc = facade.open_document(fixture('early-change-zero.pdf'));

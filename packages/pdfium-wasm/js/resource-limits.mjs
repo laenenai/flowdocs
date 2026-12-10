@@ -295,7 +295,7 @@ class Parser {
       return fail(`indirect object ${key} is missing`);
     }
     if (definitions.length !== 1) fail(`indirect object ${key} is ambiguous`);
-    return definitions[0].value;
+    return definitionValue(definitions[0], this.objects);
   }
 
   resolveLength(value, optional = false) {
@@ -443,23 +443,6 @@ function inventory(source) {
     }
   }
 
-  // Revalidate every /Length after the complete inventory. Backward references
-  // must not bypass ambiguity checks merely because their first value was known
-  // early enough to establish a provisional exact boundary.
-  for (const stream of streams) {
-    const length = parser.resolveLength(stream.lengthValue);
-    const dataEnd = stream.dataStart + length;
-    if (!Number.isSafeInteger(dataEnd) || dataEnd > source.length) {
-      fail(`stream object ${stream.number} extends beyond the PDF input`);
-    }
-    let endstreamAt = dataEnd;
-    if (source.startsWith('\r\n', endstreamAt)) endstreamAt += 2;
-    else if (source[endstreamAt] === '\n' || source[endstreamAt] === '\r') endstreamAt++;
-    if (endstreamAt !== stream.endstreamAt || !source.startsWith('endstream', endstreamAt)) {
-      fail(`stream object ${stream.number} /Length disagrees with its inventoried boundary`);
-    }
-    stream.dataEnd = dataEnd;
-  }
   for (const definitions of objects.values()) {
     for (const definition of definitions) {
       if (definition.stream === null) continue;
@@ -481,6 +464,40 @@ function inventory(source) {
     maxReferenceDepth: parser.maxReferenceDepth,
     xrefSectionCount,
   };
+}
+
+function definitionValue(definition, objects) {
+  if (definition.lazy !== undefined) {
+    const source = latin1.decode(definition.lazy.bytes);
+    const parser = new Parser(source, objects);
+    const value = parser.parseValue();
+    parser.skipIgnored();
+    if (parser.position !== source.length) {
+      fail('object stream member does not consume its declared offsets');
+    }
+    definition.value = value;
+  }
+  return definition.value;
+}
+
+function validateStreamLengths(source, objects, streams) {
+  const parser = new Parser(source, objects);
+  // Length revalidation happens only after ObjStm members are registered, so
+  // forward and packed scalar references share the same exact-boundary checks.
+  for (const stream of streams) {
+    const length = parser.resolveLength(stream.lengthValue);
+    const dataEnd = stream.dataStart + length;
+    if (!Number.isSafeInteger(dataEnd) || dataEnd > source.length) {
+      fail(`stream object ${stream.number} extends beyond the PDF input`);
+    }
+    let endstreamAt = dataEnd;
+    if (source.startsWith('\r\n', endstreamAt)) endstreamAt += 2;
+    else if (source[endstreamAt] === '\n' || source[endstreamAt] === '\r') endstreamAt++;
+    if (endstreamAt !== stream.endstreamAt || !source.startsWith('endstream', endstreamAt)) {
+      fail(`stream object ${stream.number} /Length disagrees with its inventoried boundary`);
+    }
+    stream.dataEnd = dataEnd;
+  }
 }
 
 function resolutionContext() {
@@ -505,13 +522,16 @@ function resolveObject(value, objects, context = resolutionContext()) {
       const definitions = objects.get(key);
       if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
       if (definitions.length !== 1) fail(`referenced indirect object ${key} is ambiguous`);
-      resolved = definitions[0].value;
+      resolved = definitionValue(definitions[0], objects);
     }
     return resolved;
   } finally {
     // Reuse along a different path (siblings or a diamond) is not a cycle.
     // Only ids below the currently active resolution stack remain visited.
-    for (const key of entered) context.visited.delete(key);
+    for (const key of entered) {
+      context.visited.delete(key);
+      context.depth--;
+    }
   }
 }
 
@@ -612,23 +632,22 @@ function decodeStream(
       charge(accountDctImage(stream.dictionary, {resolve}, decoded).decodedBytes);
       return {data: null, isImage: true};
     }
-    if (FLATE.has(filter)) decoded = decodeFlateBounded(decoded, MAX_DECODED_STREAM_BYTES, pako);
+    if (FLATE.has(filter)) decoded = decodeFlateBounded(decoded, MAX_DECODED_STREAM_BYTES, pako, charge);
     else if (LZW.has(filter)) {
       decoded = decodeLzwBounded(
         decoded,
         MAX_DECODED_STREAM_BYTES,
         lzwEarlyChange(parms, objects, context),
+        charge,
       );
-    } else if (RUN_LENGTH.has(filter)) decoded = decodeRunLengthBounded(decoded, MAX_DECODED_STREAM_BYTES);
-    else if (ASCII_HEX.has(filter)) decoded = decodeAsciiHexBounded(decoded, MAX_DECODED_STREAM_BYTES);
-    else if (ASCII_85.has(filter)) decoded = decodeAscii85Bounded(decoded, MAX_DECODED_STREAM_BYTES);
+    } else if (RUN_LENGTH.has(filter)) decoded = decodeRunLengthBounded(decoded, MAX_DECODED_STREAM_BYTES, charge);
+    else if (ASCII_HEX.has(filter)) decoded = decodeAsciiHexBounded(decoded, MAX_DECODED_STREAM_BYTES, charge);
+    else if (ASCII_85.has(filter)) decoded = decodeAscii85Bounded(decoded, MAX_DECODED_STREAM_BYTES, charge);
     else fail(`unsupported stream filter /${filter}`);
-    charge(decoded.byteLength);
     if (FLATE.has(filter) || LZW.has(filter)) {
       const parameters = predictorParameters(parms, objects, context);
       if (parameters.predictor !== 1) {
-        decoded = applyPredictorBounded(decoded, parameters, MAX_DECODED_STREAM_BYTES);
-        charge(decoded.byteLength);
+        decoded = applyPredictorBounded(decoded, parameters, MAX_DECODED_STREAM_BYTES, charge);
       }
     }
   }
@@ -708,7 +727,7 @@ function rejectInlineImageCodecs(filters) {
   }
 }
 
-function scanInlineImages(decoded, objects, charge, currentCharge) {
+function scanInlineImages(decoded, objects, charge, currentCharge, candidateBudget) {
   const source = latin1.decode(decoded);
   const parser = new Parser(source, objects);
   while (parser.position < source.length) {
@@ -751,30 +770,33 @@ function scanInlineImages(decoded, objects, charge, currentCharge) {
     }
 
     let accepted = null;
-    let candidates = 0;
-    let candidateWork = 0;
     let searchAt = dataStart;
     let lastError = null;
-    while (accepted === null && candidates < 64) {
+    while (accepted === null) {
       const end = filteredInlineEnd(source, searchAt, dataStart);
       if (end === null) break;
-      candidates++;
+      candidateBudget.count++;
+      if (candidateBudget.count > 64) {
+        throw new ResourceLimitError(
+          `inline EI document candidate count exceeds 64 (candidateBytes=${candidateBudget.bytes})`,
+        );
+      }
       const candidateContext = forkResolutionContext(filterState.context);
       const candidateState = {filters: filterState.filters, context: candidateContext};
       const startingTotal = currentCharge();
       let tentativeBytes = 0;
       const tentativeCharge = (amount) => {
         tentativeBytes += amount;
-        candidateWork += amount;
+        candidateBudget.bytes += amount;
         const projectedTotal = startingTotal + tentativeBytes;
         if (
-          !Number.isSafeInteger(candidateWork) ||
+          !Number.isSafeInteger(candidateBudget.bytes) ||
           !Number.isSafeInteger(projectedTotal) ||
-          candidateWork > MAX_DECODED_DOCUMENT_BYTES ||
+          candidateBudget.bytes > MAX_DECODED_DOCUMENT_BYTES ||
           projectedTotal > MAX_DECODED_DOCUMENT_BYTES
         ) {
           throw new ResourceLimitError(
-            `inline EI candidate work or decoded document exceeds ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
+            `inline EI candidate work or decoded document exceeds ${MAX_DECODED_DOCUMENT_BYTES} bytes (candidateBytes=${candidateBudget.bytes})`,
           );
         }
       };
@@ -828,15 +850,41 @@ function validateObjectStream(stream, decoded, objects, context, addObjects) {
   if (first.value > decoded.byteLength) fail('object stream /First exceeds its decoded bytes');
   const headerSource = latin1.decode(decoded.subarray(0, first.value));
   const parser = new Parser(headerSource, new Map());
-  for (let index = 0; index < n.value * 2; index++) {
+  const pairs = [];
+  const integer = () => {
     const token = parser.nextToken();
     if (token?.type !== 'number' || !Number.isSafeInteger(token.value) || token.value < 0) {
       fail('object stream header does not contain exactly 2N non-negative integers');
     }
+    return token.value;
+  };
+  for (let index = 0; index < n.value; index++) {
+    pairs.push({number: integer(), offset: integer()});
   }
   parser.skipIgnored();
   if (parser.position !== headerSource.length) {
     fail('object stream header pair count does not match /N');
+  }
+  const body = decoded.subarray(first.value);
+  const members = [];
+  let previousOffset = -1;
+  for (let index = 0; index < pairs.length; index++) {
+    const pair = pairs[index];
+    const end = index + 1 < pairs.length ? pairs[index + 1].offset : body.byteLength;
+    if (
+      pair.offset <= previousOffset || pair.offset < 0 ||
+      pair.offset >= body.byteLength || end > body.byteLength
+    ) {
+      fail('object stream member offsets are not increasing and inside decoded bytes');
+    }
+    const key = referenceKey(pair.number, 0);
+    // ObjStm members from later incremental revisions supersede earlier views.
+    // Direct-object duplicate rules remain unchanged on paths without ObjStm.
+    members.push({key, bytes: body.subarray(pair.offset, end)});
+    previousOffset = pair.offset;
+  }
+  for (const member of members) {
+    objects.set(member.key, [{stream: null, lazy: {bytes: member.bytes}}]);
   }
   return n.value;
 }
@@ -858,6 +906,7 @@ export function checkDecodedStreamLimits(input) {
     const inventoryResult = inventory(source);
     const {objects, streams} = inventoryResult;
     let documentDecodedBytes = 0;
+    const candidateBudget = {count: 0, bytes: 0};
     let objectCount = inventoryResult.objectCount;
     const charge = (amount) => {
       documentDecodedBytes += amount;
@@ -867,7 +916,41 @@ export function checkDecodedStreamLimits(input) {
         );
       }
     };
+
+    const processedObjectStreams = new Set();
+    for (let discovered = true; discovered;) {
+      discovered = false;
+      for (const stream of streams) {
+        if (processedObjectStreams.has(stream)) continue;
+        const typeValue = stream.dictionary.entries.get('Type');
+        const type = typeValue === undefined ? undefined : resolveObject(typeValue, objects);
+        if (type?.type !== 'name' || type.value !== 'ObjStm') continue;
+        const filterState = filtersIn(stream.dictionary, objects);
+        const {data, isImage} = decodeStream(
+          bytes.subarray(stream.dataStart, stream.dataEnd),
+          stream,
+          filterState,
+          objects,
+          charge,
+        );
+        if (data === null) fail('object stream has no decoded member bytes');
+        validateObjectStream(stream, data, objects, filterState.context, (count) => {
+          objectCount += count;
+          if (objectCount > MAX_OBJECTS) {
+            throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
+          }
+        });
+        if (!isImage) {
+          scanInlineImages(data, objects, charge, () => documentDecodedBytes, candidateBudget);
+        }
+        processedObjectStreams.add(stream);
+        discovered = true;
+      }
+    }
+    validateStreamLengths(source, objects, streams);
+
     for (const stream of streams) {
+      if (processedObjectStreams.has(stream)) continue;
       const filterState = filtersIn(stream.dictionary, objects);
       const {data, isImage} = decodeStream(
         bytes.subarray(stream.dataStart, stream.dataEnd),
@@ -888,7 +971,7 @@ export function checkDecodedStreamLimits(input) {
         });
       }
       if (isImage) continue;
-      scanInlineImages(data, objects, charge, () => documentDecodedBytes);
+      scanInlineImages(data, objects, charge, () => documentDecodedBytes, candidateBudget);
     }
   } catch (error) {
     if (
