@@ -48,7 +48,7 @@ evidence/decision companion.
 
 | ID | Item | Why it blocks | Compensating control today | Close-out |
 | --- | --- | --- | --- | --- |
-| **R4** | Manual visual corpus pass not performed (page-by-page rendering/layout/text). | Quality gate for born-digital documents; automated ink/find checks do not catch every layout defect. | Automated corpus render/text tests and the two-browser showcase. | Human pass over the approved corpus (SEC EDGAR public record, UN DESA CC BY 3.0 IGO, generated fixtures), recorded. |
+| **R4** | Manual visual corpus pass not performed (page-by-page rendering/layout/text). | Quality gate for born-digital documents; automated ink/find checks do not catch every layout defect. | Automated corpus render/text tests, the two-browser showcase, and a 911-page review index. | Human pass using `reports/pdf-r4-review.md` and `index.html`; record PASS/defects and sign the review. |
 
 
 Additionally, the local macOS WebKit run requires a live display (a locked
@@ -70,7 +70,8 @@ release. **R4 remains open.**
 
 ## 4. What would make this GO
 
-1. Record the manual visual corpus pass (R4).
+1. Record the manual visual corpus pass (R4) using
+   `reports/pdf-r4-review.md`.
 2. Re-run §5 on the resulting commit and update this record to GO.
 3. Complete R5 before any iPad/iOS release; it is deferred, not waived.
 
