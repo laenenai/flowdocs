@@ -1,7 +1,6 @@
 {
   "name": "pdfium-wasm",
   "version": "0.1.0",
-  "private": true,
   "description": "PDFium compiled to WebAssembly behind the FlowDoc PDF facade",
   "type": "module",
   "main": "./js/index.mjs",
@@ -16,12 +15,20 @@
   "files": [
     "js",
     "pkg",
+    "pkg/package.json",
+    "pkg/pdfium_wasm.js",
+    "pkg/pdfium_wasm.d.ts",
+    "pkg/pdfium_wasm_bg.wasm",
+    "pkg/pdfium_wasm_bg.wasm.d.ts",
     "vendor/pdfium"
   ],
   "scripts": {
     "build": "wasm-pack build --target web --release --out-dir pkg",
     "fetch:pdfium": "node ../../scripts/pdfium/fetch-pdfium.mjs",
     "test": "cargo test && vitest run"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "license": "MIT",
   "dependencies": {
