@@ -100,6 +100,9 @@ jobs:
       - name: Active-content browser proof (Chromium + WebKit)
         run: npx playwright test --config=scripts/pdf-probe/playwright.config.ts active-content.spec.ts
 
+      - name: Responsive PDF toolbar proof (Chromium + WebKit)
+        run: npx playwright test --config=scripts/pdf-probe/playwright.config.ts toolbar-responsive.spec.ts
+
       - name: Check isolated stack prerequisites
         run: |
           docker info

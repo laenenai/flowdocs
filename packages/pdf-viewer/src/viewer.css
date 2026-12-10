@@ -442,7 +442,7 @@
   font-weight: 400;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1200px) {
   .lce-pdf-backdrop {
     padding: 0;
   }
@@ -452,22 +452,44 @@
   }
 
   .lce-pdf-toolbar {
+    position: relative;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 6px 8px;
+    padding: 6px 48px 6px 8px;
   }
 
   .lce-pdf-toolbar-title {
-    flex-basis: 100%;
+    flex: 1 1 100%;
     order: -1;
   }
 
   .lce-pdf-toolbar-tools {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .lce-pdf-close {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+  }
+
+  .lce-pdf-zoom,
+  .lce-pdf-annotation-tools {
     flex-wrap: wrap;
   }
 
+  .lce-pdf-find {
+    flex: 1 1 100%;
+    padding-left: 0;
+    border-left: 0;
+  }
+
   .lce-pdf-find input {
-    width: 96px;
+    flex: 1 1 96px;
+    width: auto;
+    min-width: 0;
   }
 
   .lce-pdf-panel:has(> .lce-pdf-thread-panel) {
@@ -495,6 +517,58 @@
     border-top: 1px solid #e5e7eb;
     border-left: none;
     box-shadow: 0 -12px 24px rgb(15 23 42 / 0.06);
+  }
+}
+
+@media (max-width: 600px) {
+  .lce-pdf-toolbar {
+    gap: 4px;
+    padding: 5px 44px 5px 6px;
+  }
+
+  .lce-pdf-button {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+
+  .lce-pdf-page-indicator {
+    min-width: 46px;
+    padding: 6px;
+  }
+
+  .lce-pdf-zoom-label {
+    min-width: 36px;
+  }
+
+  .lce-pdf-annotation-tools {
+    flex: 1 1 100%;
+  }
+
+  .lce-pdf-annotation-tools .lce-pdf-button {
+    flex: 1 1 auto;
+  }
+
+  .lce-pdf-comments-toggle {
+    flex: 1 1 auto;
+  }
+
+  .lce-pdf-find {
+    gap: 3px;
+  }
+
+  .lce-pdf-find input {
+    flex: 1 1 72px;
+  }
+}
+
+@media (max-width: 420px) {
+  .lce-pdf-close {
+    right: 6px;
+  }
+
+  .lce-pdf-zoom {
+    flex: 1 1 100%;
+    justify-content: space-between;
   }
 }
 
