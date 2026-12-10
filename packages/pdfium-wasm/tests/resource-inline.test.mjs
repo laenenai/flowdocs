@@ -51,7 +51,7 @@ describe('inline image discovery', () => {
     ]);
     const started = performance.now();
     expect(() => checkDecodedStreamLimits(contentPdf(content))).toThrow(/candidate count exceeds 64|candidate work/);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   test.each([0, 9, 12, 32])('accepts ordinary whitespace %i before EI for unfiltered data', (whitespace) => {

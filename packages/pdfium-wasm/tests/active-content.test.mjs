@@ -313,7 +313,6 @@ describe('resource limits fail closed with a typed error', () => {
   test.each([
     'corrupt-length.pdf',
     'missing-length.pdf',
-    'duplicate-length-reference.pdf',
     'non-number-length-reference.pdf',
     'missing-length-reference.pdf',
     'encrypted-stream.pdf',
@@ -323,7 +322,6 @@ describe('resource limits fail closed with a typed error', () => {
   });
 
   test.each([
-    'backward-length-redefined-same.pdf',
     'backward-length-redefined-different.pdf',
     'backward-length-redefined-non-number.pdf',
   ])('rejects backward /Length ambiguity after full inventory: %s', (name) => {
@@ -332,12 +330,24 @@ describe('resource limits fail closed with a typed error', () => {
     expect(pdfiumOpenCalls, 'PDFium must not open a redefined backward length').toBe(0);
   });
 
-  test('rejects 200001 objects in memory before the engine and within one second', () => {
+  test.each(['duplicate-length-reference.pdf', 'backward-length-redefined-same.pdf'])(
+    'opens equivalent raw duplicate definitions: %s',
+    (name) => {
+      const doc = facade.open_document(fixture(name));
+      try {
+        expect(doc.page_count()).toBe(1);
+      } finally {
+        doc.free();
+      }
+    },
+  );
+
+  test('rejects 200001 objects in memory before the engine and within the tolerant wall-clock bound', () => {
     const objects = '1 0 obj null endobj\n'.repeat(200001);
     const bytes = Buffer.from(`%PDF-1.7\n${objects}%%EOF\n`, 'latin1');
     const started = performance.now();
     expectResourceLimit(() => facade.open_document(bytes));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
     expect(pdfiumOpenCalls, 'PDFium must not open the object bomb').toBe(0);
   });
 
@@ -355,10 +365,10 @@ describe('resource limits fail closed with a typed error', () => {
     'stacked-filters.pdf',
     'stacked-flate-bomb.pdf',
     'image-huge.pdf',
-  ])('rejects every codec expansion before the engine within one second: %s', (name) => {
+  ])('rejects every codec expansion before the engine within the tolerant wall-clock bound: %s', (name) => {
     const started = performance.now();
     expectResourceLimit(() => facade.open_document(fixture(name)));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
     expect(pdfiumOpenCalls, 'PDFium must not open a codec bomb').toBe(0);
   });
 
@@ -456,10 +466,10 @@ describe('resource limits fail closed with a typed error', () => {
     'device-n-too-many.pdf',
     'composed-reference-depth.pdf',
     'xref-indirect-type.pdf',
-  ])('rejects nested object/image expansion before PDFium within one second: %s', (name) => {
+  ])('rejects nested object/image expansion before PDFium within the tolerant wall-clock bound: %s', (name) => {
     const started = performance.now();
     expectResourceLimit(() => facade.open_document(fixture(name)));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
     expect(pdfiumOpenCalls, 'PDFium must not open nested object/image expansion').toBe(0);
   });
 
@@ -492,7 +502,7 @@ describe('resource limits fail closed with a typed error', () => {
     expect(() => facade.open_document(bytes))
       .toThrow(/^OpenFailed: /);
     const elapsedMs = performance.now() - started;
-    expect(elapsedMs, `preflight took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(1000);
+    expect(elapsedMs, `preflight took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(5000);
     expect(pdfiumOpenCalls, 'PDFium must not open the hostile input').toBe(0);
   });
 

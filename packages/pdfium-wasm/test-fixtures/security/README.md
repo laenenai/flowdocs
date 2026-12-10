@@ -29,8 +29,8 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `stream-bomb-comment-dictionary.pdf` | The same bomb with a comment between `/Filter` and its value and a literal `(>>)` string in the dictionary. |
 | `indirect-length.pdf` | A valid Flate page with backward indirect `/Length`; must resolve, open, and render. |
 | `forward-indirect-length.pdf` | A valid Flate page whose length object is emitted after the stream; must validate the boundary, open, and render with rebuilt xref offsets. |
-| `duplicate-length-reference.pdf` | Two objects claim the same `/Length` number; ambiguous reference must fail closed. |
-| `backward-length-redefined-same.pdf` | A known backward length is redefined later with the same value; final-inventory ambiguity must reject before PDFium. |
+| `duplicate-length-reference.pdf` | Two equivalent raw objects claim the same `/Length` number; canonical dedupe accepts the first value and opens. |
+| `backward-length-redefined-same.pdf` | A known backward length is repeated after EOF with the same value; canonical dedupe accepts the first value and opens. |
 | `backward-length-redefined-different.pdf` | A known backward length is redefined later with a different value; final-inventory ambiguity must reject before PDFium. |
 | `backward-length-redefined-non-number.pdf` | A known backward length is redefined later with a literal string; final-inventory ambiguity must reject before PDFium. |
 | `non-number-length-reference.pdf` | Indirect `/Length` points to a literal string; must fail closed. |
@@ -99,8 +99,13 @@ definitions including ObjStm members, 64 indirect references per active composed
 xref types), 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
 nested arrays/dictionaries. ObjStm headers require exactly `2N` integers and
 strictly increasing in-range offsets; only then do bounded lazy member views
-become resolvable, with later valid packed definitions replacing earlier views.
-Every intermediate decode-stage output counts toward the 256 MiB aggregate,
+become resolvable. Duplicate raw and packed ids compare as canonical parsed
+values, keep the first equivalent value, and reject semantic divergence. The only
+revision exception is a complete classic, hybrid, or stream xref `/Prev` chain:
+its last section chooses raw offsets or packed container/index entries, while
+uncovered post-EOF divergence remains ambiguous. Registration stays atomic and
+comparison work is capped at 64 MiB. Every intermediate decode-stage output
+counts toward the 256 MiB aggregate,
 including images nested in decoded content. Reference ids and depth unwind
 together, so sibling/diamond reuse is valid while one 65-link chain or true cycle
 fails. All filtered-EI candidates in a document share 64 attempts and 256 MiB of

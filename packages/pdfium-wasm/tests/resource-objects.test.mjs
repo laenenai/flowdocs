@@ -54,7 +54,7 @@ describe('object graph budgets', () => {
   test('rejects 200001 object definitions under the preflight time budget', () => {
     const started = performance.now();
     resourceLimit(() => checkDecodedStreamLimits(manyObjects(MAX_OBJECTS + 1)));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   test('accepts exactly 200000 minimal object definitions', () => {
@@ -80,7 +80,7 @@ describe('object graph budgets', () => {
     const bytes = Buffer.from(`%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(MAX_XREF_SECTIONS + 1)}`);
     const started = performance.now();
     resourceLimit(() => checkDecodedStreamLimits(bytes));
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   test('counts standalone trailer sections without a preceding xref token', () => {

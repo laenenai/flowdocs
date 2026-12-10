@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {deflateSync} from 'node:zlib';
 import {describe, expect, test} from 'vitest';
 import {
@@ -59,6 +60,41 @@ function objectStreamWithDeclaredN(count) {
     `/Type /ObjStm /N ${count} /First 4 /Filter /FlateDecode`,
     deflateSync(decoded),
   );
+}
+
+function objectStreamCollisionPdf(rawObjects, packedStreams) {
+  const chunks = [rawObjects];
+  for (const [index, members] of packedStreams.entries()) {
+    let offset = 0;
+    const pairs = [];
+    const values = [];
+    for (const [number, value] of members) {
+      pairs.push(`${number} ${offset} `);
+      values.push(value);
+      offset += value.length;
+    }
+    const decoded = Buffer.from(`${pairs.join('')}${values.join('')}`, 'latin1');
+    const data = deflateSync(decoded);
+    const first = decoded.length - offset;
+    chunks.push(
+      `${index + 3} 0 obj\n<< /Type /ObjStm /N ${members.length} /First ${first} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+      data.toString('latin1'),
+      '\nendstream\nendobj\n',
+    );
+  }
+  return pdfWithStream('', deflateSync(Buffer.from('q Q\n')), chunks.join(''));
+}
+
+function rawLengthDuplicatePdf(firstLength, secondLength = firstLength) {
+  const data = deflateSync(Buffer.from('q Q\n'));
+  return Buffer.concat([
+    Buffer.from('%PDF-1.7\n1 0 obj\n<< /Length 2 0 R >>\nstream\n', 'latin1'),
+    data,
+    Buffer.from(
+      `\nendstream\nendobj\n2 0 obj ${firstLength} endobj\n2 0 obj ${secondLength} endobj\n`,
+      'latin1',
+    ),
+  ]);
 }
 
 function aggregateStageBomb() {
@@ -143,6 +179,61 @@ describe('composed preflight budgets', () => {
       deflateSync(Buffer.from('6 0 << >>')),
     );
     expect(() => checkDecodedStreamLimits(stream)).toThrow(/object stream|ObjStm/i);
+  });
+
+  test('accepts two identical raw /Length definitions but rejects differing values', () => {
+    const dataLength = deflateSync(Buffer.from('q Q\n')).length;
+    expect(() => checkDecodedStreamLimits(rawLengthDuplicatePdf(dataLength))).not.toThrow();
+    expect(() => checkDecodedStreamLimits(rawLengthDuplicatePdf(dataLength, dataLength + 1))).toThrow(
+      expect.objectContaining({code: 'UnsupportedStreamSyntax', message: expect.stringMatching(/ambiguous/)}),
+    );
+  });
+
+  test.each([
+    ['raw and packed', '2 0 obj 10 endobj\n', [[[2, '10']]]],
+    ['two members in one ObjStm', '', [[[2, '10'], [2, '10']]]],
+    ['members in two ObjStms', '', [[[2, '10']], [[2, '10']]]],
+  ])('accepts equivalent duplicate definitions: %s', (name, raw, packed) => {
+    expect(() => checkDecodedStreamLimits(objectStreamCollisionPdf(raw, packed))).not.toThrow();
+  });
+
+  test('canonicalizes raw duplicate values before comparing them', () => {
+    const raw =
+      '2 0 obj << /A 1 /B [ /F#6cateDecode (x) ] >> endobj\n' +
+      '% an equivalent later definition with reordered dictionary entries\n' +
+      '2 0 obj << /B [ /FlateDecode <7 8> ] /A +1.0 >> endobj\n';
+    expect(() => checkDecodedStreamLimits(objectStreamCollisionPdf(raw, []))).not.toThrow();
+  });
+
+  test.each([
+    [
+      'two raw definitions plus a packed member',
+      '2 0 obj 10 endobj\n2 0 obj 11 endobj\n',
+      [[[2, '20']]],
+    ],
+    ['one raw definition plus a packed member', '2 0 obj 10 endobj\n', [[[2, '20']]]],
+    ['the same member twice in one ObjStm', '', [[[2, '10'], [2, '20']]]],
+    ['the same member in two ObjStms', '', [[[2, '10']], [[2, '20']]]],
+  ])('rejects duplicate object ids with a typed ambiguity error: %s', (name, raw, packed) => {
+    expect(() => checkDecodedStreamLimits(objectStreamCollisionPdf(raw, packed))).toThrow(
+      expect.objectContaining({code: 'UnsupportedStreamSyntax', message: expect.stringMatching(/ambiguous/)}),
+    );
+  });
+
+  test('rejects an uncovered packed divergence appended after the final xref', () => {
+    const base = readFileSync(new URL('../test-fixtures/security/indirect-length.pdf', import.meta.url));
+    const data = deflateSync(Buffer.from('4 0 48'));
+    const suffix = Buffer.concat([
+      Buffer.from(
+        `\n99 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+        'latin1',
+      ),
+      data,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+    expect(() => checkDecodedStreamLimits(Buffer.concat([base, suffix]))).toThrow(
+      expect.objectContaining({code: 'UnsupportedStreamSyntax', message: expect.stringMatching(/ambiguous/)}),
+    );
   });
 
   test('charges intermediate stages to the aggregate even when every final stream is tiny', () => {

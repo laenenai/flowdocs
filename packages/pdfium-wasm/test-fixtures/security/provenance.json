@@ -151,7 +151,7 @@
       "sha256": "7ead8f513d0f634292f54da1d72cba3782f30c0f5d81d52a6c61fd0cba4cd4e7",
       "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
       "license": "MIT (synthetic, first-party fixture; no customer data)",
-      "notes": "Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed."
+      "notes": "Two equivalent raw definitions share one indirect /Length id; canonical dedupe retains the first value and opens."
     },
     {
       "id": "backward-length-redefined-same",
@@ -160,7 +160,7 @@
       "sha256": "35a5b20eae4fcc5c01c48df302967b8db04e4efe30eefa90bf3f7767e899d912",
       "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
       "license": "MIT (synthetic, first-party fixture; no customer data)",
-      "notes": "A backward indirect length resolves, then a later object redefines the same key with the same number; ambiguity must still fail closed."
+      "notes": "An equivalent post-EOF raw /Length definition is canonically deduplicated and opens with the first value."
     },
     {
       "id": "backward-length-redefined-different",

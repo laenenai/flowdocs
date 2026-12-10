@@ -944,13 +944,13 @@ const FIXTURES = [
     id: 'duplicate-length-reference',
     file: 'duplicate-length-reference.pdf',
     bytes: duplicateLengthReference(),
-    notes: 'Two definitions claim the same indirect /Length object number; the reference is ambiguous and must fail closed.',
+    notes: 'Two equivalent raw definitions share one indirect /Length id; canonical dedupe retains the first value and opens.',
   },
   {
     id: 'backward-length-redefined-same',
     file: 'backward-length-redefined-same.pdf',
     bytes: redefinedBackwardLength('same'),
-    notes: 'A backward indirect length resolves, then a later object redefines the same key with the same number; ambiguity must still fail closed.',
+    notes: 'An equivalent post-EOF raw /Length definition is canonically deduplicated and opens with the first value.',
   },
   {
     id: 'backward-length-redefined-different',

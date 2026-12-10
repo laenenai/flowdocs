@@ -294,7 +294,6 @@ class Parser {
       if (optional) return undefined;
       return fail(`indirect object ${key} is missing`);
     }
-    if (definitions.length !== 1) fail(`indirect object ${key} is ambiguous`);
     return definitionValue(definitions[0], this.objects);
   }
 
@@ -388,7 +387,7 @@ class Parser {
   }
 }
 
-function inventory(source) {
+function inventory(source, bytes) {
   const objects = new Map();
   const streams = [];
   const parser = new Parser(source, objects);
@@ -396,6 +395,7 @@ function inventory(source) {
   let objectCount = 0;
   let xrefSectionCount = 0;
   let conventionalXrefOpen = false;
+  const duplicateBudget = {bytes: 0};
 
   while (parser.position < source.length) {
     const tokenPosition = parser.position;
@@ -428,6 +428,9 @@ function inventory(source) {
       continue;
     }
     const parsed = parser.readObject(header);
+    parsed.number = header.number;
+    parsed.generation = header.generation;
+    parsed.rawOffset = header.start;
     objectCount++;
     if (objectCount > MAX_OBJECTS) {
       throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
@@ -438,10 +441,19 @@ function inventory(source) {
     objects.set(key, definitions);
     if (parsed.value.type === 'dict' && parsed.value.entries.has('Encrypt')) encrypted = true;
     if (parsed.stream !== null) {
-      streams.push({number: header.number, ...parsed.stream, dictionary: parsed.value});
+      streams.push({
+        number: header.number,
+        generation: header.generation,
+        rawOffset: header.start,
+        ...parsed.stream,
+        dictionary: parsed.value,
+      });
       if (streams.length > MAX_STREAMS) fail(`PDF stream count exceeds ${MAX_STREAMS}`);
     }
   }
+
+  const xrefEntries = xrefPrecedence(source, bytes, objects, streams, duplicateBudget);
+  if (xrefEntries === null) dedupeRawDefinitions(objects, source, duplicateBudget);
 
   for (const definitions of objects.values()) {
     for (const definition of definitions) {
@@ -463,6 +475,8 @@ function inventory(source) {
     objectCount,
     maxReferenceDepth: parser.maxReferenceDepth,
     xrefSectionCount,
+    duplicateBudget,
+    xrefEntries,
   };
 }
 
@@ -478,6 +492,366 @@ function definitionValue(definition, objects) {
     definition.value = value;
   }
   return definition.value;
+}
+
+function spendDuplicateWork(budget, amount = 1) {
+  budget.bytes += amount;
+  if (!Number.isSafeInteger(budget.bytes) || budget.bytes > MAX_SCAN_WORK) {
+    throw new ResourceLimitError(`duplicate object comparison exceeds ${MAX_SCAN_WORK} bytes`);
+  }
+}
+
+function bytesHex(bytes) {
+  let result = '';
+  for (const byte of bytes) result += byte.toString(16).padStart(2, '0');
+  return result;
+}
+
+function canonicalLiteralString(source, budget) {
+  const bytes = [];
+  const escapes = {n: 10, r: 13, t: 9, b: 8, f: 12};
+  for (let index = 0; index < source.length; index++) {
+    spendDuplicateWork(budget);
+    let character = source[index];
+    if (character === '\r') {
+      if (source[index + 1] === '\n') index++;
+      bytes.push(10);
+      continue;
+    }
+    if (character !== '\\') {
+      bytes.push(character.charCodeAt(0));
+      continue;
+    }
+    character = source[++index];
+    if (character === '\r' || character === '\n') {
+      if (character === '\r' && source[index + 1] === '\n') index++;
+      continue;
+    }
+    if (/[0-7]/.test(character)) {
+      let digits = character;
+      while (digits.length < 3 && /[0-7]/.test(source[index + 1] ?? '')) {
+        digits += source[++index];
+      }
+      bytes.push(Number.parseInt(digits, 8) & 0xff);
+      continue;
+    }
+    bytes.push(escapes[character] ?? character.charCodeAt(0));
+  }
+  return bytesHex(bytes);
+}
+
+function canonicalHexString(source, budget) {
+  let digits = '';
+  for (const character of source) {
+    spendDuplicateWork(budget);
+    if (!WHITESPACE.has(character.charCodeAt(0))) digits += character;
+  }
+  if (digits.length % 2 !== 0) digits += '0';
+  const bytes = [];
+  for (let index = 0; index < digits.length; index += 2) {
+    bytes.push(Number.parseInt(digits.slice(index, index + 2), 16));
+  }
+  return bytesHex(bytes);
+}
+
+function canonicalValue(value, source, budget) {
+  spendDuplicateWork(budget);
+  switch (value.type) {
+    case 'array':
+      return JSON.stringify(['array', value.values.map((entry) => canonicalValue(entry, source, budget))]);
+    case 'dict':
+      return JSON.stringify([
+        'dict',
+        [...value.entries.keys()].sort().map((key) => [
+          key,
+          canonicalValue(value.entries.get(key), source, budget),
+        ]),
+      ]);
+    case 'reference':
+      return JSON.stringify(['reference', value.number, value.generation]);
+    case 'number':
+      return JSON.stringify(['number', String(value.value)]);
+    case 'name':
+      return JSON.stringify(['name', value.value]);
+    case 'keyword':
+      return JSON.stringify(['keyword', value.value]);
+    case 'string':
+      return JSON.stringify([
+        'string',
+        canonicalLiteralString(source.slice(value.start + 1, value.end - 1), budget),
+      ]);
+    case 'hexString':
+      return JSON.stringify([
+        'string',
+        canonicalHexString(source.slice(value.start + 1, value.end - 1), budget),
+      ]);
+    default:
+      return fail(`unsupported duplicate object token ${value.type}`);
+  }
+}
+
+function canonicalDefinitionValue(definition, objects, source, budget) {
+  if (definition.canonical === undefined) {
+    const definitionSource = definition.lazy === undefined
+      ? source
+      : latin1.decode(definition.lazy.bytes);
+    definition.canonical = canonicalValue(
+      definitionValue(definition, objects),
+      definitionSource,
+      budget,
+    );
+  }
+  return definition.canonical;
+}
+
+function definitionsEquivalent(left, right, objects, source, budget) {
+  if (canonicalDefinitionValue(left, objects, source, budget) !==
+      canonicalDefinitionValue(right, objects, source, budget)) {
+    return false;
+  }
+  if (left.stream === null || right.stream === null) {
+    return left.stream === right.stream;
+  }
+  const leftLength = left.stream.dataEnd - left.stream.dataStart;
+  const rightLength = right.stream.dataEnd - right.stream.dataStart;
+  if (leftLength !== rightLength) return false;
+  spendDuplicateWork(budget, leftLength);
+  for (let offset = 0; offset < leftLength; offset++) {
+    if (source[left.stream.dataStart + offset] !== source[right.stream.dataStart + offset]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function directInteger(value) {
+  return value?.type === 'number' && Number.isSafeInteger(value.value) && value.value >= 0
+    ? value.value
+    : null;
+}
+
+function addCoverage(coverage, key, value) {
+  const values = coverage.get(key) ?? new Set();
+  values.add(value);
+  coverage.set(key, values);
+}
+
+function addXrefEntry(entries, key, entry, coverage) {
+  if (entry.kind === 'raw') addCoverage(coverage.raw, key, entry.offset);
+  if (entry.kind === 'packed') {
+    addCoverage(coverage.packed, key, `${entry.objectStream}:${entry.index}`);
+  }
+  if (!entries.has(key)) entries.set(key, entry);
+}
+
+function parseClassicXref(source, offset, entries, coverage) {
+  const parser = new Parser(source, new Map());
+  parser.position = offset;
+  if (parser.nextToken()?.value !== 'xref') return null;
+  const added = [];
+  for (;;) {
+    const token = parser.nextToken();
+    if (token?.type === 'keyword' && token.value === 'trailer') {
+      const trailer = parser.parseValue();
+      if (trailer.type !== 'dict') fail('classic xref trailer is not a dictionary');
+      return {
+        previous: directInteger(trailer.entries.get('Prev')),
+        supplemental: directInteger(trailer.entries.get('XRefStm')),
+        added,
+      };
+    }
+    const first = directInteger(token);
+    const count = directInteger(parser.nextToken());
+    if (first === null || count === null) fail('classic xref subsection header is invalid');
+    if (count > MAX_OBJECTS || first + count > Number.MAX_SAFE_INTEGER) {
+      throw new ResourceLimitError(`PDF xref row count exceeds ${MAX_OBJECTS}`);
+    }
+    for (let index = 0; index < count; index++) {
+      const rawOffset = directInteger(parser.nextToken());
+      const generation = directInteger(parser.nextToken());
+      const status = parser.nextToken();
+      if (rawOffset === null || generation === null ||
+          status?.type !== 'keyword' || (status.value !== 'n' && status.value !== 'f')) {
+        fail('classic xref row is invalid');
+      }
+      const key = referenceKey(first + index, generation);
+      const entry = status.value === 'n' ? {kind: 'raw', offset: rawOffset} : {kind: 'free'};
+      addXrefEntry(entries, key, entry, coverage);
+      added.push(key);
+    }
+  }
+}
+
+function xrefField(data, offset, width, defaultValue) {
+  if (width === 0) return defaultValue;
+  let value = 0;
+  for (let index = 0; index < width; index++) {
+    value = value * 256 + data[offset + index];
+    if (!Number.isSafeInteger(value)) fail('xref stream field exceeds the safe integer range');
+  }
+  return value;
+}
+
+function xrefIndexes(dictionary) {
+  const w = dictionary.entries.get('W');
+  if (w?.type !== 'array' || w.values.length !== 3) fail('xref stream /W is invalid');
+  const widths = w.values.map(directInteger);
+  if (widths.some((value) => value === null) || widths.reduce((sum, value) => sum + value, 0) === 0) {
+    fail('xref stream field widths are invalid');
+  }
+  const size = directInteger(dictionary.entries.get('Size'));
+  if (size === null) fail('xref stream /Size is invalid');
+  const index = dictionary.entries.get('Index');
+  let indexes = [0, size];
+  if (index !== undefined) {
+    if (index.type !== 'array' || index.values.length % 2 !== 0 || index.values.length === 0) {
+      fail('xref stream /Index is invalid');
+    }
+    indexes = index.values.map(directInteger);
+    if (indexes.some((value) => value === null)) fail('xref stream /Index is invalid');
+  }
+  return {widths, indexes};
+}
+
+function parseXrefStream(stream, bytes, objects, entries, coverage) {
+  const indexes = xrefIndexes(stream.dictionary);
+  const filterState = filtersIn(stream.dictionary, objects);
+  const result = decodeStream(
+    bytes.subarray(stream.dataStart, stream.dataEnd),
+    stream,
+    filterState,
+    objects,
+    () => {},
+  );
+  if (result.data === null) fail('xref stream has no decoded entries');
+  const data = result.data;
+  const rowBytes = indexes.widths.reduce((sum, value) => sum + value, 0);
+  if (data.byteLength % rowBytes !== 0) fail('xref stream rows are truncated');
+  let declaredRows = 0;
+  for (let index = 1; index < indexes.indexes.length; index += 2) {
+    declaredRows += indexes.indexes[index];
+  }
+  if (!Number.isSafeInteger(declaredRows) || declaredRows > MAX_OBJECTS) {
+    throw new ResourceLimitError(`PDF xref row count exceeds ${MAX_OBJECTS}`);
+  }
+  let row = 0;
+  const added = [];
+  for (let index = 0; index < indexes.indexes.length; index += 2) {
+    const first = indexes.indexes[index];
+    const count = indexes.indexes[index + 1];
+    for (let item = 0; item < count; item++, row++) {
+      const at = row * rowBytes;
+      if (at + rowBytes > data.byteLength) fail('xref stream /Index exceeds decoded rows');
+      const type = xrefField(data, at, indexes.widths[0], 1);
+      const second = xrefField(data, at + indexes.widths[0], indexes.widths[1], 0);
+      const third = xrefField(
+        data,
+        at + indexes.widths[0] + indexes.widths[1],
+        indexes.widths[2],
+        0,
+      );
+      const key = referenceKey(first + item, type === 2 ? 0 : third);
+      if (type === 0) addXrefEntry(entries, key, {kind: 'free'}, coverage);
+      else if (type === 1) addXrefEntry(entries, key, {kind: 'raw', offset: second}, coverage);
+      else if (type === 2) addXrefEntry(entries, key, {kind: 'packed', objectStream: second, index: third}, coverage);
+      else fail('xref stream entry type is invalid');
+      added.push(key);
+    }
+  }
+  if (row * rowBytes !== data.byteLength) fail('xref stream has rows outside /Index');
+  return {
+    previous: directInteger(stream.dictionary.entries.get('Prev')),
+    supplemental: null,
+    added,
+  };
+}
+
+function xrefPrecedence(source, bytes, objects, streams, duplicateBudget) {
+  const start = source.lastIndexOf('startxref');
+  if (start < 0) return null;
+  const match = /^startxref\s+(\d+)/.exec(source.slice(start, start + 64));
+  if (match === null) return null;
+  try {
+    const entries = new Map();
+    entries.rawCoverage = new Map();
+    entries.packedCoverage = new Map();
+    const coverage = {raw: entries.rawCoverage, packed: entries.packedCoverage};
+    const queue = [Number(match[1])];
+    const visited = new Set();
+    let rowCount = 0;
+    while (queue.length > 0) {
+      const offset = queue.shift();
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset >= source.length || visited.has(offset)) {
+        return null;
+      }
+      if (visited.size >= MAX_XREF_SECTIONS) {
+        throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
+      }
+      visited.add(offset);
+      const parser = new Parser(source, new Map());
+      parser.position = offset;
+      const first = parser.nextToken();
+      let section;
+      if (first?.type === 'keyword' && first.value === 'xref') {
+        section = parseClassicXref(source, offset, entries, coverage);
+      } else {
+        const stream = streams.find((candidate) => candidate.rawOffset === offset);
+        if (stream === undefined) return null;
+        section = parseXrefStream(stream, bytes, objects, entries, coverage);
+      }
+      if (section === null) return null;
+      rowCount += section.added.length;
+      spendDuplicateWork(duplicateBudget, section.added.length);
+      if (rowCount > MAX_OBJECTS) {
+        throw new ResourceLimitError(`PDF xref row count exceeds ${MAX_OBJECTS}`);
+      }
+      if (section.supplemental !== null) queue.push(section.supplemental);
+      if (section.previous !== null) queue.push(section.previous);
+    }
+
+    for (const [key, definitions] of objects) {
+      if (definitions.length < 2) continue;
+      const covered = entries.rawCoverage.get(key);
+      const uncovered = definitions.some((definition) => !covered?.has(definition.rawOffset));
+      if (!uncovered) continue;
+      for (let index = 1; index < definitions.length; index++) {
+        if (!definitionsEquivalent(
+          definitions[0],
+          definitions[index],
+          objects,
+          source,
+          duplicateBudget,
+        )) {
+          return null;
+        }
+      }
+    }
+
+    const selected = new Map();
+    for (const [key, definitions] of objects) {
+      const entry = entries.get(key);
+      if (entry?.kind !== 'raw') continue;
+      const definition = definitions.find((candidate) => candidate.rawOffset === entry.offset);
+      if (definition === undefined) return null;
+      selected.set(key, [definition]);
+    }
+    objects.clear();
+    for (const [key, definitions] of selected) objects.set(key, definitions);
+    return entries;
+  } catch (error) {
+    if (error instanceof ResourceLimitError) throw error;
+    return null;
+  }
+}
+
+function dedupeRawDefinitions(objects, source, duplicateBudget) {
+  for (const [key, definitions] of objects) {
+    for (let index = 1; index < definitions.length; index++) {
+      if (!definitionsEquivalent(definitions[0], definitions[index], objects, source, duplicateBudget)) {
+        fail(`indirect object ${key} is ambiguous`);
+      }
+    }
+  }
 }
 
 function validateStreamLengths(source, objects, streams) {
@@ -521,7 +895,6 @@ function resolveObject(value, objects, context = resolutionContext()) {
       context.depth++;
       const definitions = objects.get(key);
       if (definitions === undefined) fail(`referenced indirect object ${key} is missing`);
-      if (definitions.length !== 1) fail(`referenced indirect object ${key} is ambiguous`);
       resolved = definitionValue(definitions[0], objects);
     }
     return resolved;
@@ -834,7 +1207,16 @@ function scanInlineImages(decoded, objects, charge, currentCharge, candidateBudg
   }
 }
 
-function validateObjectStream(stream, decoded, objects, context, addObjects) {
+function validateObjectStream(
+  stream,
+  decoded,
+  source,
+  objects,
+  context,
+  addObjects,
+  duplicateBudget,
+  xrefEntries,
+) {
   const resolve = (value) => resolveObject(value, objects, context);
   const nValue = stream.dictionary.entries.get('N');
   const firstValue = stream.dictionary.entries.get('First');
@@ -867,6 +1249,7 @@ function validateObjectStream(stream, decoded, objects, context, addObjects) {
   }
   const body = decoded.subarray(first.value);
   const members = [];
+  const pendingIds = new Map();
   let previousOffset = -1;
   for (let index = 0; index < pairs.length; index++) {
     const pair = pairs[index];
@@ -877,14 +1260,39 @@ function validateObjectStream(stream, decoded, objects, context, addObjects) {
     ) {
       fail('object stream member offsets are not increasing and inside decoded bytes');
     }
-    const key = referenceKey(pair.number, 0);
-    // ObjStm members from later incremental revisions supersede earlier views.
-    // Direct-object duplicate rules remain unchanged on paths without ObjStm.
-    members.push({key, bytes: body.subarray(pair.offset, end)});
     previousOffset = pair.offset;
+    const key = referenceKey(pair.number, 0);
+    const candidate = {stream: null, lazy: {bytes: body.subarray(pair.offset, end)}};
+    const active = xrefEntries?.get(key);
+    const activeMatch = xrefEntries === null || (
+      active?.kind === 'packed' && active.objectStream === stream.number && active.index === index
+    );
+    if (xrefEntries !== null && !activeMatch) {
+      const covered = xrefEntries.packedCoverage.get(key)?.has(`${stream.number}:${index}`);
+      if (covered) continue;
+    }
+    const pending = pendingIds.get(key);
+    const existing = pending === undefined ? objects.get(key) ?? [] : [pending];
+    if (xrefEntries !== null && activeMatch) {
+      if (existing.length > 0) fail(`object stream member ${key} is ambiguous`);
+    } else if (!existing.every((definition) => definitionsEquivalent(
+      definition,
+      candidate,
+      objects,
+      source,
+      duplicateBudget,
+    ))) {
+      fail(`object stream member ${key} is ambiguous`);
+    }
+    // Keep the first equivalent definition for resolution. Validate every pair
+    // before making any newly-seen member visible to the shared object map.
+    if (existing.length === 0) {
+      pendingIds.set(key, candidate);
+      if (activeMatch) members.push({key, definition: candidate});
+    }
   }
   for (const member of members) {
-    objects.set(member.key, [{stream: null, lazy: {bytes: member.bytes}}]);
+    objects.set(member.key, [member.definition]);
   }
   return n.value;
 }
@@ -903,7 +1311,7 @@ export function checkDecodedStreamLimits(input) {
   try {
     // One code unit per input byte keeps token offsets equal to byte offsets.
     const source = latin1.decode(bytes);
-    const inventoryResult = inventory(source);
+    const inventoryResult = inventory(source, bytes);
     const {objects, streams} = inventoryResult;
     let documentDecodedBytes = 0;
     const candidateBudget = {count: 0, bytes: 0};
@@ -925,6 +1333,12 @@ export function checkDecodedStreamLimits(input) {
         const typeValue = stream.dictionary.entries.get('Type');
         const type = typeValue === undefined ? undefined : resolveObject(typeValue, objects);
         if (type?.type !== 'name' || type.value !== 'ObjStm') continue;
+        const active = inventoryResult.xrefEntries?.get(referenceKey(stream.number, stream.generation));
+        if (inventoryResult.xrefEntries !== null && (
+          active?.kind !== 'raw' || active.offset !== stream.rawOffset
+        )) {
+          continue;
+        }
         const filterState = filtersIn(stream.dictionary, objects);
         const {data, isImage} = decodeStream(
           bytes.subarray(stream.dataStart, stream.dataEnd),
@@ -934,12 +1348,12 @@ export function checkDecodedStreamLimits(input) {
           charge,
         );
         if (data === null) fail('object stream has no decoded member bytes');
-        validateObjectStream(stream, data, objects, filterState.context, (count) => {
+        validateObjectStream(stream, data, source, objects, filterState.context, (count) => {
           objectCount += count;
           if (objectCount > MAX_OBJECTS) {
             throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
           }
-        });
+        }, inventoryResult.duplicateBudget, inventoryResult.xrefEntries);
         if (!isImage) {
           scanInlineImages(data, objects, charge, () => documentDecodedBytes, candidateBudget);
         }
@@ -963,12 +1377,12 @@ export function checkDecodedStreamLimits(input) {
       const type = typeValue === undefined ? undefined : resolveObject(typeValue, objects, filterState.context);
       if (type?.type === 'name' && type.value === 'ObjStm') {
         if (data === null) fail('object stream has no decoded member bytes');
-        validateObjectStream(stream, data, objects, filterState.context, (count) => {
+        validateObjectStream(stream, data, source, objects, filterState.context, (count) => {
           objectCount += count;
           if (objectCount > MAX_OBJECTS) {
             throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
           }
-        });
+        }, inventoryResult.duplicateBudget, inventoryResult.xrefEntries);
       }
       if (isImage) continue;
       scanInlineImages(data, objects, charge, () => documentDecodedBytes, candidateBudget);
