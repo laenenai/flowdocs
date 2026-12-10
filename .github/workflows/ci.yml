@@ -50,6 +50,7 @@ jobs:
         with:
           cache: true
       - run: mise install
+      - run: npm ci
       - run: mise exec -- rustup target add wasm32-unknown-unknown
       - run: mise exec -- cargo test
         working-directory: packages/pdfium-wasm
@@ -61,6 +62,19 @@ jobs:
         run: |
           node scripts/pdfium/fetch-pdfium.mjs
           node scripts/pdfium/assert-security-build.mjs
+
+      - name: Resource-cap and codec regression tests
+        run: |
+          mise exec -- npx vitest run \
+            tests/resource-codecs.test.mjs \
+            tests/resource-objects.test.mjs \
+            tests/resource-pipelines.test.mjs \
+            tests/resource-images.test.mjs \
+            tests/resource-inline.test.mjs \
+            tests/resource-predictors.test.mjs \
+            tests/resource-retries.test.mjs \
+            tests/active-content.test.mjs
+        working-directory: packages/pdfium-wasm
 
   pdf-e2e:
     name: PDF showcase E2E (Chromium + WebKit)

@@ -140,7 +140,7 @@ run = "npm run build -w flowdoc && npx playwright test --config=scripts/pdf-prob
 [tasks."pdf:ci"]
 description = "Full PDFium gate: build, Rust tests, clippy, and the Node suites"
 depends = ["pdf:build"]
-run = "cd packages/pdfium-wasm && mise exec -- cargo test && mise exec -- cargo clippy --all-targets -- -D warnings && mise exec -- npx vitest run tests/corpus.test.mjs tests/render.test.mjs tests/text.test.mjs tests/perf.test.mjs"
+run = "cd packages/pdfium-wasm && mise exec -- cargo test && mise exec -- cargo clippy --all-targets -- -D warnings && mise exec -- npx vitest run tests/corpus.test.mjs tests/render.test.mjs tests/text.test.mjs tests/perf.test.mjs tests/resource-codecs.test.mjs tests/resource-objects.test.mjs tests/resource-pipelines.test.mjs tests/resource-images.test.mjs tests/resource-inline.test.mjs tests/resource-predictors.test.mjs tests/resource-retries.test.mjs tests/active-content.test.mjs"
 
 [tasks."ci:all"]
 description = "The JS CI gate plus the PDFium gate and the Go/app tests"
