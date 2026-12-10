@@ -2,8 +2,8 @@
   "intentionalChanges": [
     {
       "file": "package.json",
-      "sha256": "199ab724df47a66b2d90519fa1ddfca3dd89f45c4be5d9f1b0ca8670e93125e8",
-      "reason": "Merge of github/main (canonical block format): adds the flowdoc-canonical prebuild and pretypecheck script entries. No new third-party dependency at the root; the PDF script entries from the feature branch are unchanged."
+      "sha256": "0b4b520941a15ceeaa61bab0d1bf73916256c2bd46364603b19120f92ee5f02b",
+      "reason": "Adds the flowdoc-pdf prebuild/pretypecheck order and pack:pdf; no new third-party dependency."
     },
     {
       "file": "packages/server/package.json",
@@ -12,13 +12,13 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "ff1d6bc3bb6b6b821b9702248109360a68bb5b85e5fb4ebff5aa649f7025678d",
-      "reason": "Merge of github/main regenerated the lockfile for the canonical/template-authoring workspace packages; the PDF additions (pdfium-wasm workspace link, pdf-lib, pako@1.0.11 MIT AND Zlib, nested tslib) are unchanged. No unrelated upgrades."
+      "sha256": "a3d9958357cda8bb8977a2f6e439bb3991442b1616a3524d2b80a7b95314437e",
+      "reason": "Adds the flowdoc-pdf workspace link and moves pdfium-wasm from a direct flowdoc dependency to a flowdoc-pdf dependency; no version upgrade."
     },
     {
       "file": "packages/react/package.json",
-      "sha256": "e0641c677ba7edda60906bdb0cb0697dcf46e5cd64c5f27e815b901076adfdb9",
-      "reason": "The flowdoc package depends on the workspace pdfium-wasm package. npm does not support the workspace: protocol, so the dependency is \"*\" (resolved by npm workspaces); this is the only dependency change."
+      "sha256": "8cc19b1ef54aad33789a093b205626b3f3519aebb156d0266b085ecced4e89ce",
+      "reason": "Replaces the direct pdfium-wasm dependency with flowdoc-pdf; no editor dependency change."
     },
     {
       "file": "apps/flowdoc-app/web/package.json",
@@ -27,8 +27,13 @@
     },
     {
       "file": "packages/pdfium-wasm/package.json",
-      "sha256": "dcafcbc88dc86cb0dcc043c6ca396bd4ff72c57dbb1595fc80b006807f6f56f5",
-      "reason": "First-party pinned PDFium-WASM facade. Plan 5 Task 5 declares exact pako@1.0.11 (MIT AND Zlib) solely for synchronous chunked Flate decoding that stops at the resource cap without materializing bomb output; it is shared with the existing pdf-lib transitive dependency. No other third-party runtime dependency or new version is added beyond the reviewed Rust crate and vendored engine."
+      "sha256": "ed042fc0268cde609ba7aa47b70ec7d794211231ba3ad375bd92de447bd9be84",
+      "reason": "Removes private and adds publishConfig; no dependency change."
+    },
+    {
+      "file": "packages/pdf-viewer/package.json",
+      "sha256": "e1c1355fa021a2201d0c9fbf4034b15f12022acd5c2dfb940e0dda886935f2b2",
+      "reason": "New first-party MIT package; React peer only and the reviewed workspace pdfium-wasm dependency."
     }
   ]
 }

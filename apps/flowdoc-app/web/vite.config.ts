@@ -17,7 +17,7 @@ export default defineConfig({
     // Workspace packages are rebuilt in place by the package scripts; a
     // pre-bundled copy would keep serving stale code (and stale viewer
     // behaviour) until the cache was cleared by hand.
-    exclude: ['pdfium-wasm', 'flowdoc'],
+    exclude: ['pdfium-wasm', 'flowdoc', 'flowdoc-pdf'],
   },
   server: {
     port: webPort,
