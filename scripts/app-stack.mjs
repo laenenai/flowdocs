@@ -454,7 +454,15 @@ export async function startAppChildren({
     return restarted;
   };
 
-  const vite = spawnChild('web', 'npm', ['run', 'dev', '-w', '@flowdoc/app-web'], {env});
+  // The isolated stack allocates its own free ports, so a developer's dev
+  // server for the same project must not block the proof. Vite's command lock
+  // is per project directory, not per port; bypass it for this owned instance.
+  const vite = spawnChild(
+    'web',
+    'npm',
+    ['run', 'dev', '-w', '@flowdoc/app-web', '--', '--bypass-lock'],
+    {env},
+  );
   await wait(appUrl, 'Vite app', {child: vite});
 
   const stopBff = async () => {

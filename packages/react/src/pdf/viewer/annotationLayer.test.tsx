@@ -94,8 +94,8 @@ describe('PdfAnnotationLayer', () => {
     )!;
     expect(pin.dataset.active).toBe('true');
     expect(pin.style.pointerEvents).toBe('auto');
-    expect(pin.style.left).toBe('183px');
-    expect(pin.style.top).toBe('81px');
+    expect(pin.style.left).toBe('185px');
+    expect(pin.style.top).toBe('83px');
     expect(pin.textContent).toContain('<b>pin quote</b>');
     expect(pin.querySelector('b')).toBeNull();
 

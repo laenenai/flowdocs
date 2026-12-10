@@ -48,6 +48,18 @@ export class Camera {
     this.scheduleSettle();
   }
 
+  /**
+   * Replaces zoom and position in one step. Used for the initial fit and for
+   * page jumps, where preserving an old pan offset would strand the page.
+   */
+  setTransform(scale: number, x: number, y: number): void {
+    this.scale = scale;
+    this.x = x;
+    this.y = y;
+    this.scheduleFrame();
+    this.scheduleSettle();
+  }
+
   pan(dx: number, dy: number): void {
     this.x += dx;
     this.y += dy;

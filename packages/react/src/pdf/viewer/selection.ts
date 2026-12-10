@@ -78,7 +78,7 @@ export function pdfRectToViewport(
   };
 }
 
-function viewportRectToPdf(
+export function viewportRectToPdf(
   rect: PdfViewportRect,
   page: PdfPageInfo,
   viewport: PdfViewport,

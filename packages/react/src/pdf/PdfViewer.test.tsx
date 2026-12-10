@@ -20,8 +20,10 @@ import type {PdfDocumentHandle, PdfRenderer} from './renderer';
 import {readSelectionRange} from './viewer/textLayer';
 import {
   PdfViewerError,
+  type PdfCommentThread,
   type PdfTextChar,
   type PdfTextSelection,
+  type PdfViewerProps,
   type PdfViewerSource,
 } from './types';
 import {
@@ -130,6 +132,7 @@ function renderViewer({
   onSelectionChange,
   annotations,
   canAnnotate,
+  onCreateThread,
   viewerSource = source,
 }: {
   renderer?: PdfRenderer;
@@ -141,6 +144,7 @@ function renderViewer({
   onSelectionChange?: (selection: PdfTextSelection | null) => void;
   annotations?: PdfAnnotationsAdapter;
   canAnnotate?: boolean;
+  onCreateThread?: PdfViewerProps['onCreateThread'];
   viewerSource?: PdfViewerSource;
 }): ReturnType<typeof render> {
   return render(
@@ -150,6 +154,7 @@ function renderViewer({
       initialPage={initialPage}
       loadBytes={loadBytes}
       onClose={onClose}
+      onCreateThread={onCreateThread}
       onError={onError}
       onPageChange={onPageChange}
       onSelectionChange={onSelectionChange}
@@ -705,6 +710,93 @@ describe('PdfViewer', () => {
     expect(maximumActive).toBeLessThanOrEqual(4);
   });
 
+  it('places a pin where the reader clicks on the page', async () => {
+    const annotations = fakeAnnotations();
+    renderViewer({annotations, canAnnotate: true});
+    await waitFor(() => expect(document.querySelector('[data-page="1"]')).not.toBeNull());
+
+    const pinTool = screen.getByRole('button', {name: 'Pin'});
+    fireEvent.click(pinTool);
+    expect(screen.getByText(/Click the page to place a pin/)).toBeTruthy();
+
+    const stage = document.querySelector('.lce-pdf-stage')!;
+    fireEvent.click(stage, {clientX: 200, clientY: 300});
+
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(annotations.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assetId: source.assetId,
+        page: 0,
+        kind: 'pin',
+        geometry: {rect: {x: 194, y: 486, w: 12, h: 12}},
+      }),
+    );
+    expect(screen.queryByText(/Click the page to place a pin/)).toBeNull();
+  });
+
+  it('moves a pin by dragging it and persists the new rect', async () => {
+    const annotations = fakeAnnotations([seedAnnotation()]);
+    renderViewer({annotations, canAnnotate: true});
+    const pin = await waitFor(() => {
+      const element = document.querySelector<HTMLButtonElement>(
+        '[data-pdf-annotation-pin]',
+      );
+      expect(element).not.toBeNull();
+      return element!;
+    });
+
+    fireEvent.pointerDown(pin, {pointerId: 1, clientX: 100, clientY: 100, button: 0});
+    fireEvent.pointerMove(pin, {pointerId: 1, clientX: 200, clientY: 150});
+    fireEvent.pointerUp(pin, {pointerId: 1, clientX: 200, clientY: 150});
+
+    await waitFor(() => expect(annotations.update).toHaveBeenCalledTimes(1));
+    expect(annotations.update).toHaveBeenCalledWith('annotation-1', {
+      geometry: {rect: {x: 200, y: 50, w: 12, h: 12}},
+    });
+  });
+
+  it('asks for the pin comment instead of inventing one', async () => {
+    const annotations = fakeAnnotations();
+    const onCreateThread = vi.fn(async () => ({}) as PdfCommentThread);
+    renderViewer({annotations, canAnnotate: true, onCreateThread});
+    await waitFor(() => expect(document.querySelector('[data-page="1"]')).not.toBeNull());
+
+    fireEvent.click(screen.getByRole('button', {name: 'Pin'}));
+    fireEvent.click(document.querySelector('.lce-pdf-stage')!, {
+      clientX: 306,
+      clientY: 396,
+    });
+    await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
+    expect(onCreateThread).not.toHaveBeenCalled();
+
+    const comment = await screen.findByLabelText('Comment on this pin');
+    fireEvent.change(comment, {target: {value: 'Move this callout up'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Add comment'}));
+
+    await waitFor(() => expect(onCreateThread).toHaveBeenCalledTimes(1));
+    expect(onCreateThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'Move this callout up',
+        page: 0,
+        quote: '',
+      }),
+    );
+  });
+
+  it('cancels pin placement with Escape without closing the viewer', async () => {
+    const annotations = fakeAnnotations();
+    renderViewer({annotations, canAnnotate: true});
+    await waitFor(() => expect(document.querySelector('[data-page="1"]')).not.toBeNull());
+
+    fireEvent.click(screen.getByRole('button', {name: 'Pin'}));
+    expect(screen.getByText(/Click the page to place a pin/)).toBeTruthy();
+    fireEvent.keyDown(document, {key: 'Escape'});
+
+    expect(screen.queryByText(/Click the page to place a pin/)).toBeNull();
+    expect(screen.getByRole('dialog', {name: 'PDF: Doc'})).toBeTruthy();
+    expect(annotations.create).not.toHaveBeenCalled();
+  });
+
   it('lists annotations read-only and hides every mutation tool without permission', async () => {
     const annotations = fakeAnnotations([seedAnnotation()]);
     renderViewer({annotations});
@@ -755,7 +847,7 @@ describe('PdfViewer', () => {
     });
   });
 
-  it('creates a small centered pin without requiring a text selection', async () => {
+  it('creates a small pin at the pointed position without a text selection', async () => {
     const annotations = fakeAnnotations();
     renderViewer({
       annotations,
@@ -765,6 +857,11 @@ describe('PdfViewer', () => {
 
     expect(await screen.findByText('1 / 1')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name: 'Pin'}));
+    expect(screen.getByText(/Click the page to place a pin/)).toBeTruthy();
+    fireEvent.click(document.querySelector('.lce-pdf-stage')!, {
+      clientX: 306,
+      clientY: 396,
+    });
 
     await waitFor(() => expect(annotations.create).toHaveBeenCalledTimes(1));
     expect(annotations.create).toHaveBeenCalledWith({

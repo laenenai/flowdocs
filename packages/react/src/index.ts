@@ -1,4 +1,5 @@
 import './editor.css';
+import './pdf/viewer.css';
 
 export type {
   CollaborativeEditorProps,
@@ -235,6 +236,7 @@ export type {
   PdfAssetMetadata,
   PdfCommentAnchor,
   PdfCommentThread,
+  PdfCreateThreadInput,
   PdfPageInfo,
   PdfRect,
   PdfTextChar,

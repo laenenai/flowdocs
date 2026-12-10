@@ -94,11 +94,17 @@ export class TileScheduler {
     scale: number,
     page = 0,
     tileSize = this.tileSize,
+    pixelRatio = 1,
   ): PdfTile[] {
     // Page clips remain in PDFium's CropBox-local (0,0) coordinate space even
     // when pageInfo.cropBox has a non-zero document-space origin. Width/height
     // are post-rotation, so all rotation values use this same grid unchanged.
-    const level = Math.round(Math.log2(scale));
+    //
+    // `scale` is CSS pixels per page point. Tiles are rasterized at the nearest
+    // power-of-two level of `scale * pixelRatio`, so a 2x display gets a 2x
+    // bitmap while the canvas still occupies its CSS size. Without this the
+    // browser upscales a 1x bitmap and every glyph is soft.
+    const level = Math.round(Math.log2(scale * pixelRatio));
     const tileScale = 2 ** level;
     const tilePoints = tileSize / tileScale;
     const viewport = {

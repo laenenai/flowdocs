@@ -24,7 +24,11 @@ import {
 } from './viewer/annotationLayer';
 import {Camera, type CameraState} from './viewer/camera';
 import {applyFindHighlights, findMatches} from './viewer/find';
-import {buildSelectionQuads, pdfRectToViewport} from './viewer/selection';
+import {
+  buildSelectionQuads,
+  pdfRectToViewport,
+  viewportRectToPdf,
+} from './viewer/selection';
 import {
   pdfThreadAnchorRect,
   pdfThreadsForAnnotation,
@@ -64,6 +68,15 @@ const TEXT_FIND_STYLES = `
 ::highlight(flowdoc-pdf-find) { background-color: rgba(255, 213, 79, 0.45); }
 ::highlight(flowdoc-pdf-find-current) { background-color: rgba(255, 152, 0, 0.65); }
 `;
+
+/** Device pixels per CSS pixel, bounded so a 3x/4x panel cannot blow memory. */
+function pixelRatio(): number {
+  const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio;
+  return Number.isFinite(ratio) && ratio > 0 ? Math.min(ratio, 3) : 1;
+}
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 4;
 
 type PdfViewerState =
   | {status: 'loading'}
@@ -275,6 +288,16 @@ export function PdfViewer({
   const [selection, setSelection] = useState<PdfTextSelection | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [activeFindMatch, setActiveFindMatch] = useState(0);
+  // Mirror of the camera scale for the toolbar percentage only; the camera
+  // itself stays outside React so panning never re-renders the page.
+  const [zoom, setZoom] = useState(1);
+  // Pin placement mode: the reader clicks the page where the pin belongs.
+  const [placingPin, setPlacingPin] = useState(false);
+  const placingPinRef = useRef(false);
+  const setPinPlacement = useCallback((value: boolean) => {
+    placingPinRef.current = value;
+    setPlacingPin(value);
+  }, []);
   const [pendingThreadCreate, setPendingThreadCreate] = useState<{
     input: PdfCreateThreadInput;
     message: string;
@@ -283,12 +306,34 @@ export function PdfViewer({
     null,
   );
   const [replyBodies, setReplyBodies] = useState<Record<string, string>>({});
+  const [pinComment, setPinComment] = useState('');
+  const [pinDrag, setPinDrag] = useState<{
+    id: string;
+    page: number;
+    left: number;
+    top: number;
+  } | null>(null);
+  const pinDragRef = useRef<{
+    pointerId: number;
+    id: string;
+    page: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    left: number;
+    top: number;
+    moved: boolean;
+  } | null>(null);
   const handleRef = useRef<PdfDocumentHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<Camera | null>(null);
+  const fitPageRef = useRef<((pageIndex: number) => void) | null>(null);
+  // Once the reader zooms by hand, a resize must not yank the view back to fit.
+  const userZoomedRef = useRef(false);
   const schedulerRef = useRef<TileScheduler | null>(null);
   if (schedulerRef.current === null) schedulerRef.current = new TileScheduler();
   const pageRef = useRef(page);
@@ -300,7 +345,14 @@ export function PdfViewer({
   const measurementsRef = useRef(new Map<number, PageMeasurements>());
   const topologiesRef = useRef(new Map<number, string>());
   const fullPageScalesRef = useRef(new Map<number, number>());
-  const dragRef = useRef<{id: number; x: number; y: number} | null>(null);
+  const dragRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
   const selectionRef = useRef<PdfTextSelection | null>(null);
   const annotationRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const onErrorRef = useRef(onError);
@@ -522,6 +574,7 @@ export function PdfViewer({
     const scheduler = schedulerRef.current!;
     const camera = new Camera(world, {
       onSettle: (cameraState) => {
+        setZoom(cameraState.scale);
         const next = visiblePages(pages, offsets, cameraState);
         for (const previous of retainedPagesRef.current) {
           if (!next.includes(previous)) {
@@ -540,12 +593,46 @@ export function PdfViewer({
         stage.clientWidth || DEFAULT_VIEWPORT.width,
         stage.clientHeight || DEFAULT_VIEWPORT.height,
       );
+      // Opening the comment rail shrinks the stage; keep a fitted view fitted.
+      if (!userZoomedRef.current) {
+        fitPageRef.current?.(pageRef.current - 1);
+      }
     };
     updateViewport();
     const firstPage = Math.max(0, Math.min(pageRef.current - 1, pages.length - 1));
-    const targetY = -(offsets[firstPage] ?? 0);
-    if (targetY !== 0) camera.pan(0, targetY);
-    camera.settle();
+    // Open fitted to the stage width and horizontally centred. At scale 1 a
+    // 612pt page occupies 612 CSS px in the top-left corner of a wide panel,
+    // which reads as a tiny, broken document.
+    const fitPage = (pageIndex: number) => {
+      const info = pages[pageIndex];
+      if (info === undefined) return;
+      const width = stage.clientWidth || DEFAULT_VIEWPORT.width;
+      const height = stage.clientHeight || DEFAULT_VIEWPORT.height;
+      // "Fit" is fit-width, but the first view contains the whole page so a
+      // reader sees the document, not the top 80% of it.
+      const scale = Math.max(
+        MIN_ZOOM,
+        Math.min(2, (width - 72) / info.widthPt, (height - 72) / info.heightPt),
+      );
+      camera.setTransform(
+        scale,
+        (width - info.widthPt * scale) / 2,
+        Math.max(24, (height - info.heightPt * scale) / 2) -
+          (offsets[pageIndex] ?? 0) * scale,
+      );
+    };
+    fitPageRef.current = fitPage;
+    // jsdom and hidden hosts report a zero-sized stage; fitting then would
+    // divide by the fallback viewport and change geometry tests never laid out.
+    if (stage.clientWidth > 0 && stage.clientHeight > 0) {
+      fitPage(firstPage);
+    } else {
+      // Unmeasured (jsdom, hidden host): keep the pre-fit contract of jumping
+      // to the initial page without inventing a zoom.
+      const targetY = -(offsets[firstPage] ?? 0);
+      if (targetY !== 0) camera.pan(0, targetY);
+      camera.settle();
+    }
 
     const observer =
       typeof ResizeObserver === 'undefined'
@@ -558,6 +645,7 @@ export function PdfViewer({
       if (observer === null) window.removeEventListener('resize', updateViewport);
       camera.destroy();
       cameraRef.current = null;
+      fitPageRef.current = null;
       generationRef.current += 1;
       scheduler.clear();
       canvasLayersRef.current.clear();
@@ -596,7 +684,10 @@ export function PdfViewer({
         layer.replaceChildren();
         topologiesRef.current.set(pageIndex, key);
       }
-      const level = Math.round(Math.log2(camera.scale));
+      // Rasterize at the device pixel ratio so a 2x display gets a 2x bitmap;
+      // the level stays a power of two for cache stability while the browser
+      // scales it to its exact CSS size.
+      const level = Math.round(Math.log2(camera.scale * pixelRatio()));
       const renderScale = 2 ** level;
       const offset = offsetsRef.current[pageIndex] ?? 0;
       const deviceViewport = {
@@ -666,6 +757,7 @@ export function PdfViewer({
         camera.scale,
         pageIndex,
         tileSize,
+        pixelRatio(),
       );
       const prioritized = scheduler.prioritize(
         viewportTiles,
@@ -803,6 +895,10 @@ export function PdfViewer({
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (placingPinRef.current) {
+          setPinPlacement(false);
+          return;
+        }
         onClose();
         return;
       }
@@ -829,7 +925,7 @@ export function PdfViewer({
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, setPinPlacement]);
 
   const reportAnnotationError = (
     operation: PdfAnnotationOperation,
@@ -877,6 +973,10 @@ export function PdfViewer({
     setActiveAnnotationId(created.id);
     await refresh();
     if (annotationRefreshRef.current !== refresh) return;
+    // A text mark carries its quote as the comment body. A bare pin has no
+    // text to quote, so the panel asks for the comment instead of inventing
+    // a placeholder body.
+    if (created.quote.trim() === '') return;
     await createThread({
       annotationId: created.id,
       assetId: created.assetId,
@@ -950,14 +1050,209 @@ export function PdfViewer({
     });
   };
 
+  /** Places a pin at a stage click, in page-local CropBox coordinates. */
+  const placePinAt = (clientX: number, clientY: number): void => {
+    if (pages === null) return;
+    const stage = stageRef.current;
+    const camera = cameraRef.current;
+    if (stage === null || camera === null) return;
+    const bounds = stage.getBoundingClientRect();
+    const {x, y, scale} = camera.getState();
+    const worldX = (clientX - bounds.left - x) / scale;
+    const worldY = (clientY - bounds.top - y) / scale;
+    const pageIndex = pages.findIndex((info, index) => {
+      const top = offsetsRef.current[index] ?? 0;
+      return (
+        worldX >= 0 &&
+        worldX <= info.widthPt &&
+        worldY >= top &&
+        worldY <= top + info.heightPt
+      );
+    });
+    if (pageIndex < 0) return;
+    const info = pages[pageIndex]!;
+    const localY = worldY - (offsetsRef.current[pageIndex] ?? 0);
+    // Annotation rects live in CropBox-local PDF space (origin bottom-left),
+    // while the click is page-local from the top. Invert through the same
+    // rotation-aware mapping the annotation layer renders with.
+    const pdfRect = viewportRectToPdf(
+      {
+        left: worldX - PDF_PIN_SIZE / 2,
+        top: localY - PDF_PIN_SIZE / 2,
+        width: PDF_PIN_SIZE,
+        height: PDF_PIN_SIZE,
+      },
+      info,
+      {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
+    );
+    const rect = {
+      x: Math.min(
+        Math.max(0, pdfRect.x),
+        Math.max(0, info.cropBox.w - pdfRect.w),
+      ),
+      y: Math.min(
+        Math.max(0, pdfRect.y),
+        Math.max(0, info.cropBox.h - pdfRect.h),
+      ),
+      w: PDF_PIN_SIZE,
+      h: PDF_PIN_SIZE,
+    };
+    setPinPlacement(false);
+    void persistAnnotation({
+      assetId: source.assetId,
+      page: pageIndex,
+      kind: 'pin',
+      geometry: {rect},
+      quote: '',
+      style: {},
+      authorId: '',
+    });
+  };
+
+  const pinPagePoint = (
+    clientX: number,
+    clientY: number,
+    pageIndex: number,
+  ): {x: number; y: number} | null => {
+    const stage = stageRef.current;
+    const camera = cameraRef.current;
+    if (stage === null || camera === null) return null;
+    const bounds = stage.getBoundingClientRect();
+    const {x, y, scale} = camera.getState();
+    return {
+      x: (clientX - bounds.left - x) / scale,
+      y: (clientY - bounds.top - y) / scale - (offsetsRef.current[pageIndex] ?? 0),
+    };
+  };
+
+  const beginPinDrag = (
+    annotation: PdfAnnotation,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (annotation.kind !== 'pin') return;
+    const info = pages?.[annotation.page];
+    if (info === undefined) return;
+    const point = pinPagePoint(event.clientX, event.clientY, annotation.page);
+    const anchor = annotation.geometry.rect;
+    if (point === null || anchor === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    // The pointer is page-local from the top; the rect is PDF-space from the
+    // bottom. Compare in the same displayed space or the pin jumps vertically.
+    const displayed = pdfRectToViewport(
+      anchor,
+      info,
+      {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
+    );
+    const centerX = displayed.left + displayed.width / 2;
+    const centerY = displayed.top + displayed.height / 2;
+    pinDragRef.current = {
+      pointerId: event.pointerId,
+      id: annotation.id,
+      page: annotation.page,
+      startX: event.clientX,
+      startY: event.clientY,
+      offsetX: point.x - centerX,
+      offsetY: point.y - centerY,
+      left: centerX,
+      top: centerY,
+      moved: false,
+    };
+    setPinDrag({
+      id: annotation.id,
+      page: annotation.page,
+      left: centerX,
+      top: centerY,
+    });
+  };
+
+  const movePinDrag = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    const drag = pinDragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    if (
+      Math.abs(event.clientX - drag.startX) +
+        Math.abs(event.clientY - drag.startY) >
+      3
+    ) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const info = pages?.[drag.page];
+    const point = pinPagePoint(event.clientX, event.clientY, drag.page);
+    if (info === undefined || point === null) return;
+    const left = Math.min(
+      Math.max(PDF_PIN_SIZE / 2, point.x - drag.offsetX),
+      info.widthPt - PDF_PIN_SIZE / 2,
+    );
+    const top = Math.min(
+      Math.max(PDF_PIN_SIZE / 2, point.y - drag.offsetY),
+      info.heightPt - PDF_PIN_SIZE / 2,
+    );
+    drag.left = left;
+    drag.top = top;
+    setPinDrag({id: drag.id, page: drag.page, left, top});
+  };
+
+  const endPinDrag = async (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): Promise<void> => {
+    const drag = pinDragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    pinDragRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    setPinDrag(null);
+    if (!drag.moved) return;
+    const info = pages?.[drag.page];
+    if (info === undefined || annotations === undefined) return;
+    const rect = viewportRectToPdf(
+      {
+        left: drag.left - PDF_PIN_SIZE / 2,
+        top: drag.top - PDF_PIN_SIZE / 2,
+        width: PDF_PIN_SIZE,
+        height: PDF_PIN_SIZE,
+      },
+      info,
+      {scale: 1, offsetX: 0, offsetY: 0, rotation: info.rotation},
+    );
+    try {
+      await annotations.update(drag.id, {geometry: {rect}});
+      await annotationRefreshRef.current?.();
+    } catch (error) {
+      reportAnnotationError('update', error);
+    }
+  };
+
+  const handleStageClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (!placingPinRef.current) return;
+    if (dragRef.current?.moved === true) return;
+    placePinAt(event.clientX, event.clientY);
+  };
+
   const activeAnnotation = annotationItems.find(
     (annotation) =>
       annotation.id === activeAnnotationId && annotation.page === page - 1,
+  );
+  const annotationPinsWithThreads = new Set(
+    annotationItems
+      .filter(
+        (annotation) =>
+          annotation.kind === 'pin' &&
+          pdfThreadsForAnnotation(assetThreads, annotation.id, annotation.page)
+            .length > 0,
+      )
+      .map((annotation) => annotation.id),
   );
   const activeThreads =
     activeAnnotationId === null
       ? []
       : pdfThreadsForAnnotation(assetThreads, activeAnnotationId, page - 1);
+  const needsPinComment =
+    activeAnnotation !== undefined &&
+    activeAnnotation.kind === 'pin' &&
+    activeThreads.length === 0 &&
+    canCreate &&
+    onCreateThread !== undefined;
   const activePendingThreadCreate =
     pendingThreadCreate?.input.annotationId === activeAnnotationId &&
     pendingThreadCreate.input.page === page - 1
@@ -1037,14 +1332,79 @@ export function PdfViewer({
       setPage(next);
       onPageChange?.(next);
       const camera = cameraRef.current;
+      const stage = stageRef.current;
+      const info = pages?.[next - 1];
       if (camera !== null) {
-        const targetY = -(offsetsRef.current[next - 1] ?? 0);
-        camera.pan(0, targetY - camera.getState().y);
-        camera.settle();
+        if (stage !== null && info !== undefined) {
+          const {scale} = camera.getState();
+          // No top margin on a jump: the previous page ends 16pt above this
+          // one, and a 24px margin would keep its last 8px "visible", so the
+          // old page would never be released.
+          camera.setTransform(
+            scale,
+            (stage.clientWidth - info.widthPt * scale) / 2,
+            -(offsetsRef.current[next - 1] ?? 0) * scale,
+          );
+        } else {
+          const targetY = -(offsetsRef.current[next - 1] ?? 0);
+          camera.pan(0, targetY - camera.getState().y);
+          camera.settle();
+        }
       }
     },
-    [pageCount, onPageChange],
+    [pageCount, onPageChange, pages],
   );
+
+  const zoomBy = useCallback((factor: number) => {
+    const camera = cameraRef.current;
+    const stage = stageRef.current;
+    if (camera === null) return;
+    const current = camera.getState();
+    const desired = Math.min(
+      MAX_ZOOM,
+      Math.max(MIN_ZOOM, current.scale * factor),
+    );
+    if (desired === current.scale) return;
+    userZoomedRef.current = true;
+    camera.zoomAt(desired / current.scale, {
+      x: (stage?.clientWidth ?? current.viewportWidth) / 2,
+      y: (stage?.clientHeight ?? current.viewportHeight) / 2,
+    });
+    camera.settle();
+  }, []);
+
+  const fitWidth = useCallback(() => {
+    userZoomedRef.current = false;
+    fitPageRef.current?.(Math.max(0, pageRef.current - 1));
+  }, []);
+
+  // Page navigation keys, ignored while typing in find or a comment field.
+  useEffect(() => {
+    const handlePageKeys = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
+      ) {
+        return;
+      }
+      if (event.key === 'PageDown') {
+        event.preventDefault();
+        goToPage(pageRef.current + 1);
+      } else if (event.key === 'PageUp') {
+        event.preventDefault();
+        goToPage(pageRef.current - 1);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        goToPage(1);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        goToPage(pageCount ?? 1);
+      }
+    };
+    document.addEventListener('keydown', handlePageKeys);
+    return () => document.removeEventListener('keydown', handlePageKeys);
+  }, [goToPage, pageCount]);
 
   const goToMatch = useCallback(
     (direction: -1 | 1) => {
@@ -1073,13 +1433,27 @@ export function PdfViewer({
     ) {
       return;
     }
-    dragRef.current = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    dragRef.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (drag?.id !== event.pointerId) return;
+    if (
+      Math.abs(event.clientX - drag.startX) +
+        Math.abs(event.clientY - drag.startY) >
+      4
+    ) {
+      drag.moved = true;
+    }
     cameraRef.current?.pan(event.clientX - drag.x, event.clientY - drag.y);
     drag.x = event.clientX;
     drag.y = event.clientY;
@@ -1102,6 +1476,7 @@ export function PdfViewer({
         8,
         Math.max(0.25, currentScale * Math.exp(-event.deltaY * 0.002)),
       );
+      userZoomedRef.current = true;
       camera.zoomAt(desired / currentScale, {
         x: event.clientX - (bounds?.left ?? 0),
         y: event.clientY - (bounds?.top ?? 0),
@@ -1158,12 +1533,14 @@ export function PdfViewer({
           </div>
           <div className="lce-pdf-toolbar-tools">
             <button
+              aria-label="Previous page"
               className="lce-pdf-button"
               disabled={pageCount === null || page <= 1}
               onClick={() => goToPage(page - 1)}
+              title="Previous page"
               type="button"
             >
-              Previous page
+              ‹
             </button>
             {pageCount !== null ? (
               <span className="lce-pdf-page-indicator" role="status">
@@ -1171,15 +1548,55 @@ export function PdfViewer({
               </span>
             ) : null}
             <button
+              aria-label="Next page"
               className="lce-pdf-button"
               disabled={pageCount === null || page >= pageCount}
               onClick={() => goToPage(page + 1)}
+              title="Next page"
               type="button"
             >
-              Next page
+              ›
             </button>
+            <div aria-label="PDF zoom" className="lce-pdf-zoom" role="group">
+              <button
+                aria-label="Zoom out"
+                className="lce-pdf-button"
+                disabled={zoom <= MIN_ZOOM}
+                onClick={() => zoomBy(1 / 1.25)}
+                title="Zoom out"
+                type="button"
+              >
+                −
+              </button>
+              <span className="lce-pdf-zoom-label">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                aria-label="Zoom in"
+                className="lce-pdf-button"
+                disabled={zoom >= MAX_ZOOM}
+                onClick={() => zoomBy(1.25)}
+                title="Zoom in"
+                type="button"
+              >
+                +
+              </button>
+              <button
+                aria-label="Fit page"
+                className="lce-pdf-button"
+                onClick={fitWidth}
+                title="Fit the whole page"
+                type="button"
+              >
+                Fit
+              </button>
+            </div>
             {canCreate ? (
-              <div aria-label="PDF annotation tools" className="lce-pdf-annotation-tools">
+              <div
+                  aria-label="PDF annotation tools"
+                  className="lce-pdf-annotation-tools"
+                  role="group"
+                >
                 {(['highlight', 'underline', 'strikeout'] as const).map((kind) => (
                   <button
                     className="lce-pdf-button"
@@ -1193,10 +1610,22 @@ export function PdfViewer({
                   </button>
                 ))}
                 <button
+                  aria-label="Pin"
+                  aria-pressed={placingPin}
                   className="lce-pdf-button"
                   disabled={pages === null}
-                  onClick={createPin}
+                  onClick={() => {
+                    // A text selection anchors the pin to that text; with no
+                    // selection the next click on the page picks the spot.
+                    if (selection !== null) createPin();
+                    else setPinPlacement(!placingPinRef.current);
+                  }}
                   onMouseDown={(event) => event.preventDefault()}
+                  title={
+                    selection !== null
+                      ? 'Pin the selected text'
+                      : 'Click the page to place a pin'
+                  }
                   type="button"
                 >
                   Pin
@@ -1233,12 +1662,14 @@ export function PdfViewer({
                 value={findQuery}
               />
               <button
+                aria-label="Previous match"
                 className="lce-pdf-button"
                 disabled={findResults.length === 0}
                 onClick={() => goToMatch(-1)}
+                title="Previous match"
                 type="button"
               >
-                Previous match
+                ↑
               </button>
               {findQuery.length > 0 ? (
                 <span aria-label="Find results">
@@ -1247,12 +1678,14 @@ export function PdfViewer({
                 </span>
               ) : null}
               <button
+                aria-label="Next match"
                 className="lce-pdf-button"
                 disabled={findResults.length === 0}
                 onClick={() => goToMatch(1)}
+                title="Next match"
                 type="button"
               >
-                Next match
+                ↓
               </button>
             </div>
           </div>
@@ -1266,11 +1699,14 @@ export function PdfViewer({
             ×
           </button>
         </div>
-        {(activeThreads.length > 0 || activePendingThreadCreate !== null) ? (
+        {(activeThreads.length > 0 ||
+          activePendingThreadCreate !== null ||
+          needsPinComment) ? (
           <aside
             aria-label="PDF comment threads"
             className="lce-pdf-thread-panel"
           >
+            <h2>Comments</h2>
             {activeAnnotation === undefined && activeThreads.length > 0 ? (
               <p role="status">
                 The annotation was deleted. This comment thread is no longer
@@ -1296,6 +1732,55 @@ export function PdfViewer({
             {threadMutationError !== null ? (
               <p role="alert">{threadMutationError}</p>
             ) : null}
+            {needsPinComment && activeAnnotation !== undefined ? (
+              <form
+                aria-label="New pin comment"
+                className="lce-pdf-pin-comment"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const body = pinComment.trim();
+                  if (body === '') return;
+                  setPinComment('');
+                  void createThread({
+                    annotationId: activeAnnotation.id,
+                    assetId: activeAnnotation.assetId,
+                    page: activeAnnotation.page,
+                    quote: '',
+                    body,
+                  });
+                }}
+              >
+                <label>
+                  Comment on this pin
+                  <textarea
+                    autoFocus
+                    onChange={(event) => setPinComment(event.target.value)}
+                    placeholder="What should change here?"
+                    rows={3}
+                    value={pinComment}
+                  />
+                </label>
+                <div className="lce-pdf-pin-comment-actions">
+                  <button
+                    className="lce-pdf-button"
+                    disabled={pinComment.trim() === ''}
+                    type="submit"
+                  >
+                    Add comment
+                  </button>
+                  <button
+                    className="lce-pdf-button"
+                    onClick={() => {
+                      setPinComment('');
+                      setActiveAnnotationId(null);
+                    }}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : null}
             {activeThreads.map((thread) => {
               const replyBody = replyBodies[thread.id] ?? '';
               return (
@@ -1304,7 +1789,11 @@ export function PdfViewer({
                     <blockquote>{thread.quote}</blockquote>
                   ) : null}
                   <strong>{thread.author.name}</strong>
-                  <p>{thread.body}</p>
+                  {/* A text mark's body is its quote; the blockquote above
+                      already shows it, so do not repeat it. */}
+                  {thread.body !== thread.quote ? (
+                    <p>{thread.body}</p>
+                  ) : null}
                   {thread.replies.length > 0 ? (
                     <ul>
                       {thread.replies.map((reply) => (
@@ -1376,7 +1865,10 @@ export function PdfViewer({
           </aside>
         ) : null}
         <div
-          className="lce-pdf-stage"
+          className={
+            placingPin ? 'lce-pdf-stage lce-pdf-placing' : 'lce-pdf-stage'
+          }
+          onClick={handleStageClick}
           onPointerCancel={handlePointerEnd}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1390,6 +1882,11 @@ export function PdfViewer({
             touchAction: 'none',
           }}
         >
+          {placingPin ? (
+            <div className="lce-pdf-pin-hint" role="status">
+              Click the page to place a pin · Esc to cancel
+            </div>
+          ) : null}
           {pages !== null ? (
             <div
               className="lce-pdf-transform"
@@ -1437,7 +1934,21 @@ export function PdfViewer({
                     />
                     <PdfAnnotationLayer
                       activeId={activeAnnotationId}
-                      annotations={annotationItems}
+                      annotations={annotationItems.filter(
+                        (annotation) =>
+                          !(
+                            annotation.kind === 'pin' &&
+                            annotationPinsWithThreads.has(annotation.id)
+                          ),
+                      )}
+                      draggingId={pinDrag?.id ?? null}
+                      onPinPointerDown={beginPinDrag}
+                      onPinPointerMove={(_annotation, event) =>
+                        movePinDrag(event)
+                      }
+                      onPinPointerUp={(_annotation, event) =>
+                        void endPinDrag(event)
+                      }
                       onSelect={selectAnnotation}
                       pageIndex={pageIndex}
                       viewport={{
@@ -1476,29 +1987,16 @@ export function PdfViewer({
                           );
                           return anchoredThreads.map((thread, threadIndex) => {
                             const count = unresolvedPdfThreadCount(thread);
-                            const top =
-                              displayed.top >= 28
-                                ? displayed.top - 24
-                                : displayed.top + displayed.height + 4;
                             const style: CSSProperties = {
                               position: 'absolute',
                               left:
                                 displayed.left +
                                 displayed.width / 2 -
-                                11 +
-                                threadIndex * 24,
-                              top,
-                              width: 22,
-                              height: 22,
+                                9 +
+                                threadIndex * 16,
+                              top: displayed.top + displayed.height / 2 - 9,
                               padding: 0,
                               border: 0,
-                              borderRadius: '50%',
-                              background: thread.resolved
-                                ? 'rgba(100, 116, 139, 0.9)'
-                                : 'rgba(25, 118, 210, 0.95)',
-                              color: 'white',
-                              fontSize: 11,
-                              pointerEvents: 'auto',
                             };
                             return (
                               <button
@@ -1507,11 +2005,26 @@ export function PdfViewer({
                                     ? `, ${count} unresolved comments`
                                     : ', resolved'
                                 }`}
+                                className={
+                                  pinDrag?.id === annotation.id
+                                    ? 'lce-pdf-thread-pin lce-pdf-pin-dragging'
+                                    : 'lce-pdf-thread-pin'
+                                }
+                                data-annotation-id={annotation.id}
                                 data-pdf-thread-id={thread.id}
                                 data-pdf-thread-pin=""
+                                data-resolved={String(thread.resolved)}
                                 data-unresolved-count={count}
                                 key={thread.id}
                                 onClick={() => openThread(thread)}
+                                onPointerCancel={(event) =>
+                                  void endPinDrag(event)
+                                }
+                                onPointerDown={(event) =>
+                                  beginPinDrag(annotation, event)
+                                }
+                                onPointerMove={movePinDrag}
+                                onPointerUp={(event) => void endPinDrag(event)}
                                 style={style}
                                 title={
                                   thread.resolved ? 'Resolved thread' : 'Open thread'
@@ -1526,6 +2039,13 @@ export function PdfViewer({
                           });
                         })}
                     </div>
+                    {pinDrag !== null && pinDrag.page === pageIndex ? (
+                      <div
+                        aria-hidden="true"
+                        className="lce-pdf-pin-drag"
+                        style={{left: pinDrag.left, top: pinDrag.top}}
+                      />
+                    ) : null}
                   </div>
                 );
               })}

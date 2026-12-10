@@ -1,9 +1,14 @@
-import {useMemo, type CSSProperties, type JSX} from 'react';
+import {
+  useMemo,
+  type CSSProperties,
+  type JSX,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type {PdfAnnotation} from '../annotations';
 import type {PdfPageInfo, PdfRect} from '../types';
 import {pdfRectToViewport, type PdfViewport} from './selection';
 
-export type PdfAnnotationOperation = 'list' | 'create' | 'delete';
+export type PdfAnnotationOperation = 'list' | 'create' | 'update' | 'delete';
 
 /** Adapter failure routed through PdfViewer.onError without breaking rendering. */
 export class PdfAnnotationViewerError extends Error {
@@ -22,6 +27,21 @@ export type PdfAnnotationLayerProps = {
   viewport: PdfViewport & PdfPageInfo;
   activeId: string | null;
   onSelect: (id: string) => void;
+  /** Pointer-down on a pin starts a move drag; the viewer owns the geometry. */
+  onPinPointerDown?: (
+    annotation: PdfAnnotation,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
+  onPinPointerMove?: (
+    annotation: PdfAnnotation,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
+  onPinPointerUp?: (
+    annotation: PdfAnnotation,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
+  /** Set while this pin is being dragged so the original fades out. */
+  draggingId?: string | null;
 };
 
 const LAYER_STYLE: CSSProperties = {
@@ -78,19 +98,18 @@ function pinStyle(
   viewport: PdfViewport & PdfPageInfo,
 ): CSSProperties {
   const displayed = pdfRectToViewport(rect, viewport, viewport);
-  const size = 16 * viewport.scale;
+  const size = 14 * viewport.scale;
   return {
     position: 'absolute',
     left: displayed.left + displayed.width / 2 - size / 2,
     top: displayed.top + displayed.height / 2 - size / 2,
     width: size,
     height: size,
+    margin: 0,
     padding: 0,
     border: 0,
-    borderRadius: '50%',
-    background: 'rgba(25, 118, 210, 0.9)',
-    color: 'white',
     pointerEvents: 'auto',
+    cursor: 'grab',
   };
 }
 
@@ -101,6 +120,10 @@ export function PdfAnnotationLayer({
   viewport,
   activeId,
   onSelect,
+  onPinPointerDown,
+  onPinPointerMove,
+  onPinPointerUp,
+  draggingId = null,
 }: PdfAnnotationLayerProps): JSX.Element {
   const perPage = useMemo(() => {
     const index = new Map<number, PdfAnnotation[]>();
@@ -120,6 +143,11 @@ export function PdfAnnotationLayer({
           return (
             <button
               aria-label="Select pin annotation"
+              className={
+                draggingId === annotation.id
+                  ? 'lce-pdf-annotation-pin lce-pdf-pin-dragging'
+                  : 'lce-pdf-annotation-pin'
+              }
               data-active={String(active)}
               data-annotation-id={annotation.id}
               data-kind={annotation.kind}
@@ -127,13 +155,14 @@ export function PdfAnnotationLayer({
               data-pdf-annotation-pin=""
               key={annotation.id}
               onClick={() => onSelect(annotation.id)}
-              style={{
-                ...pinStyle(annotation.geometry.rect, viewport),
-                outline: active ? '2px solid rgba(255, 152, 0, 0.9)' : undefined,
-              }}
+              onPointerCancel={(event) => onPinPointerUp?.(annotation, event)}
+              onPointerDown={(event) => onPinPointerDown?.(annotation, event)}
+              onPointerMove={(event) => onPinPointerMove?.(annotation, event)}
+              onPointerUp={(event) => onPinPointerUp?.(annotation, event)}
+              style={pinStyle(annotation.geometry.rect, viewport)}
               type="button"
             >
-              <span aria-hidden="true">●</span>
+              <span aria-hidden="true" />
               <span style={HIDDEN_QUOTE_STYLE}>{annotation.quote}</span>
             </button>
           );

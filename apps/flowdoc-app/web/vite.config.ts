@@ -14,7 +14,10 @@ const bffProxy = { target: bffOrigin, changeOrigin: true };
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
-    exclude: ['pdfium-wasm'],
+    // Workspace packages are rebuilt in place by the package scripts; a
+    // pre-bundled copy would keep serving stale code (and stale viewer
+    // behaviour) until the cache was cleared by hand.
+    exclude: ['pdfium-wasm', 'flowdoc'],
   },
   server: {
     port: webPort,

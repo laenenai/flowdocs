@@ -398,7 +398,7 @@ export function PdfShowcasePage() {
       const created = await comments.create(documentId, {
         id: crypto.randomUUID(),
         quote: input.quote,
-        body: input.quote.trim() === '' ? 'PDF annotation' : input.quote,
+        body: input.body ?? (input.quote.trim() === '' ? 'PDF annotation' : input.quote),
         author: requireAuthor(),
         assetId: input.assetId,
         annotationId: input.annotationId,
@@ -607,7 +607,11 @@ export function PdfShowcasePage() {
                   </div>
                 )}
                 <span className="muted">
-                  {asset.pageCount === undefined ? 'PDF' : `${asset.pageCount} pages`}
+                  {asset.pageCount === undefined
+                    ? 'PDF'
+                    : asset.pageCount === 1
+                      ? '1 page'
+                      : `${asset.pageCount} pages`}
                 </span>
                 {thumbnailErrors[asset.id] !== undefined ? (
                   <span className="banner banner-error" role="alert">

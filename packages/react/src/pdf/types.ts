@@ -111,6 +111,11 @@ export type PdfCreateThreadInput = {
   assetId: string;
   page: number;
   quote: string;
+  /**
+   * Author-written comment text. Omitted when the host derives the body from
+   * the quote (text marks); a bare pin asks the reader for it in the panel.
+   */
+  body?: string;
 };
 
 export type PdfViewerProps = {
