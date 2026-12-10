@@ -10,6 +10,13 @@ import {
 } from './dragDropTarget';
 import { orderTreeNodes } from './treeOrder';
 
+/**
+ * Private drag type. The outline keeps identity in component state; setting
+ * only this type prevents a drag released outside the outline (e.g. over the
+ * Lexical document) from inserting the section id as text.
+ */
+const SECTION_DRAG_MIME = 'application/x-flowdoc-section';
+
 export type TreeOutlineStatus = {
   state: TreeSectionReviewState;
   blockingFailures: number;
@@ -150,7 +157,7 @@ export function TreeOutline({
     setRenamingId(null);
     setDrop(null);
     setDraggedId(node.id);
-    event.dataTransfer?.setData('text/plain', node.id);
+    event.dataTransfer?.setData(SECTION_DRAG_MIME, node.id);
     if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
       event.dataTransfer.effectAllowed = 'move';
     }

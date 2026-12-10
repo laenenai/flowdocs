@@ -222,6 +222,26 @@ describe('TreeOutline', () => {
     expect(screen.queryByRole('button', { name: 'Move Fixed' })).toBeNull();
   });
 
+  it('uses a private drag MIME type instead of plain text', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const intro = node({
+      id: 'intro', parentId: 'root', position: 0, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } }),
+    });
+    renderOutline({ nodes: [root, intro] });
+    const handle = screen.getByRole('button', { name: 'Move Intro' });
+    const setData = vi.fn();
+    act(() => {
+      const event = new MouseEvent('dragstart', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { setData, effectAllowed: '', dropEffect: '' },
+      });
+      handle.dispatchEvent(event);
+    });
+    expect(setData).toHaveBeenCalledWith('application/x-flowdoc-section', 'intro');
+    expect(setData).not.toHaveBeenCalledWith('text/plain', expect.anything());
+  });
+
   it('drops before a sibling using the post-removal position', () => {
     const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
     const handleNode = authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } });
