@@ -19,7 +19,7 @@ const number = (value) => ({type: 'number', value});
 const name = (value) => ({type: 'name', value});
 const dictionary = (entries) => ({type: 'dict', entries: new Map(entries)});
 
-function packLzw(codes) {
+function packLzw(codes, earlyChange = 1) {
   const bytes = [];
   let bits = 0;
   let pending = 0;
@@ -41,7 +41,7 @@ function packLzw(codes) {
     } else if (code !== 257) {
       if (previous !== -1 && nextCode < 4096) {
         nextCode++;
-        if (nextCode + 1 >= (1 << width) && width < 12) width++;
+        if (nextCode + earlyChange >= (1 << width) && width < 12) width++;
       }
       previous = code;
     }
@@ -83,6 +83,29 @@ describe('bounded stream decoders', () => {
     expectLimit(() => decodeLzwBounded(lzwBomb(1024 * 1024), 4096));
   });
 
+  test('decodes an independent EarlyChange zero vector across the 9/10-bit boundary', () => {
+    const codes = [256, ...Array.from({length: 600}, () => 65), 257];
+    const decoded = decodeLzwBounded(packLzw(codes, 0), 600, 0);
+    expect(decoded.byteLength).toBe(600);
+    expect(decoded.every((byte) => byte === 65)).toBe(true);
+  });
+
+  test.each([
+    '/DecodeParms << /EarlyChange 0 >>',
+    '/DecodeParms 2 0 R',
+    '/DecodeParms [<< /EarlyChange 0 >>]',
+    '/DecodeParms [2 0 R]',
+  ])('resolves LZW EarlyChange zero through direct, indirect, and array parms: %s', (parms) => {
+    const codes = [256, ...Array.from({length: 600}, () => 65), 257];
+    const data = Buffer.from(packLzw(codes, 0));
+    const bytes = Buffer.concat([
+      Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Length ${data.length} /Filter [/LZWDecode] ${parms} >>\nstream\n`, 'latin1'),
+      data,
+      Buffer.from('\nendstream\nendobj\n2 0 obj\n<< /EarlyChange 0 >>\nendobj\n', 'latin1'),
+    ]);
+    expect(() => checkDecodedStreamLimits(bytes)).not.toThrow();
+  });
+
   test('reports malformed LZW as DecodeError', () => {
     expect(() => decodeLzwBounded(Uint8Array.of(0xff), 1024)).toThrow(DecodeError);
   });
@@ -107,7 +130,7 @@ describe('image XObject accounting', () => {
       ['Width', number(3)], ['Height', number(2)],
       ['BitsPerComponent', number(4)], ['ColorSpace', name('DeviceRGB')],
     ]);
-    expect(accountImageXObject(image, {})).toEqual({decodedBytes: 9});
+    expect(accountImageXObject(image, {})).toEqual({decodedBytes: 10});
     const mask = dictionary([
       ['Width', number(9)], ['Height', number(1)],
       ['ImageMask', {type: 'keyword', value: 'true'}],

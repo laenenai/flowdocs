@@ -7,6 +7,7 @@ import {
   DecodeError,
   MAX_IMAGE_PIXELS,
   ResourceLimitError,
+  accountDctImage,
   accountImageXObject,
   decodeAscii85Bounded,
   decodeAsciiHexBounded,
@@ -37,17 +38,23 @@ export class UnsupportedStreamSyntaxError extends Error {
   }
 }
 
+export class UnsupportedStreamFilterError extends Error {
+  constructor(detail) {
+    super(detail);
+    this.name = 'UnsupportedStreamFilterError';
+    this.code = 'UnsupportedStreamFilter';
+  }
+}
+
 const latin1 = new TextDecoder('latin1');
 const FLATE = new Set(['FlateDecode', 'Fl']);
 const LZW = new Set(['LZWDecode', 'LZW']);
 const RUN_LENGTH = new Set(['RunLengthDecode', 'RL']);
 const ASCII_HEX = new Set(['ASCIIHexDecode', 'AHx']);
 const ASCII_85 = new Set(['ASCII85Decode', 'A85']);
-const IMAGE_CODECS = new Map([
-  ['DCTDecode', 'DCT'], ['DCT', 'DCT'],
-  ['JPXDecode', 'JPX'],
-  ['JBIG2Decode', 'JBIG2'],
-  ['CCITTFaxDecode', 'CCITT'], ['CCF', 'CCITT'],
+const IMAGE_CODECS = new Set(['DCTDecode', 'DCT']);
+const UNSUPPORTED_IMAGE_CODECS = new Set([
+  'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'CCF',
 ]);
 const WHITESPACE = new Set([0, 9, 10, 12, 13, 32]);
 const DELIMITERS = new Set(['(', ')', '<', '>', '[', ']', '{', '}', '/', '%']);
@@ -55,6 +62,10 @@ const HEX = /^[0-9A-Fa-f]$/;
 
 function fail(message) {
   throw new UnsupportedStreamSyntaxError(message);
+}
+
+function failFilter(message) {
+  throw new UnsupportedStreamFilterError(message);
 }
 
 function referenceKey(number, generation) {
@@ -425,16 +436,6 @@ function inventory(source) {
     definitions.push(parsed);
     objects.set(key, definitions);
     if (parsed.value.type === 'dict' && parsed.value.entries.has('Encrypt')) encrypted = true;
-    if (
-      parsed.value.type === 'dict' &&
-      parsed.value.entries.get('Type')?.type === 'name' &&
-      parsed.value.entries.get('Type').value === 'XRef'
-    ) {
-      xrefSectionCount++;
-      if (xrefSectionCount > MAX_XREF_SECTIONS) {
-        throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
-      }
-    }
     if (parsed.stream !== null) {
       streams.push({number: header.number, ...parsed.stream, dictionary: parsed.value});
       if (streams.length > MAX_STREAMS) fail(`PDF stream count exceeds ${MAX_STREAMS}`);
@@ -457,6 +458,19 @@ function inventory(source) {
       fail(`stream object ${stream.number} /Length disagrees with its inventoried boundary`);
     }
     stream.dataEnd = dataEnd;
+  }
+  for (const definitions of objects.values()) {
+    for (const definition of definitions) {
+      if (definition.stream === null) continue;
+      const type = definition.value.entries.get('Type');
+      const resolvedType = type === undefined ? undefined : resolveObject(type, objects);
+      if (resolvedType?.type === 'name' && resolvedType.value === 'XRef') {
+        xrefSectionCount++;
+        if (xrefSectionCount > MAX_XREF_SECTIONS) {
+          throw new ResourceLimitError(`PDF xref section count exceeds ${MAX_XREF_SECTIONS}`);
+        }
+      }
+    }
   }
   if (encrypted) fail('encrypted streams are unsupported');
   return {
@@ -487,41 +501,199 @@ function resolveObject(value, objects, visited = new Set()) {
   return resolved;
 }
 
-function filtersIn(dictionary, objects) {
-  const filter = dictionary.entries.get('Filter');
+function filtersIn(dictionary, objects, names = {}) {
+  const filterKey = names.filter ?? 'Filter';
+  const filter = dictionary.entries.get(filterKey);
   if (filter === undefined) return [];
-  const resolved = resolveObject(filter, objects);
+  const visited = new Set();
+  const resolved = resolveObject(filter, objects, visited);
   const values = resolved.type === 'array' ? resolved.values : [resolved];
-  return values.map((value) => {
-    const name = resolveObject(value, objects);
+  const filters = values.map((value) => {
+    const name = resolveObject(value, objects, new Set(visited));
     if (name.type !== 'name') fail('stream /Filter is not a name or an array of names');
-    return name.value;
+    return {name: name.value, parms: null};
   });
+
+  const parmsKey = names.parms ?? 'DecodeParms';
+  const parmsValue = dictionary.entries.get(parmsKey);
+  if (parmsValue === undefined) return filters;
+  const resolvedParmsValue = resolveObject(parmsValue, objects);
+  const isArray = resolvedParmsValue.type === 'array';
+  if (!isArray && filters.length !== 1) fail('scalar /DecodeParms requires exactly one filter');
+  const parms = isArray ? resolvedParmsValue.values : [resolvedParmsValue];
+  if (parms.length !== filters.length) fail('/DecodeParms count disagrees with /Filter count');
+  for (let index = 0; index < filters.length; index++) {
+    const value = parms[index];
+    if (value?.type === 'keyword' && value.value === 'null') continue;
+    const dictionary = resolveObject(value, objects);
+    if (dictionary.type !== 'dict') fail('stream /DecodeParms is not a dictionary or null');
+    filters[index].parms = dictionary;
+  }
+  return filters;
 }
 
-function decodedStreamSize(compressed, stream, filters, objects) {
+function lzwEarlyChange(parms, objects) {
+  if (parms === null) return 1;
+  const value = parms.entries.get('EarlyChange');
+  if (value === undefined) return 1;
+  const resolved = resolveObject(value, objects);
+  if (resolved.type !== 'number' || (resolved.value !== 0 && resolved.value !== 1)) {
+    fail('LZW /EarlyChange must resolve to 0 or 1');
+  }
+  return resolved.value;
+}
+
+function decodeStream(compressed, stream, filters, objects, charge, inline = false) {
   const resolve = (value) => resolveObject(value, objects);
+  if (filters.some(({name}) => UNSUPPORTED_IMAGE_CODECS.has(name))) {
+    failFilter('JPX, JBIG2, and CCITT stream filters are unsupported in v1');
+  }
+  if (inline && filters.some(({name}) => IMAGE_CODECS.has(name))) {
+    failFilter('inline image codecs are unsupported in v1');
+  }
   const subtype = stream.dictionary.entries.get('Subtype');
-  const isImage = subtype !== undefined && resolve(subtype)?.value === 'Image';
+  const isImage = inline || (subtype !== undefined && resolve(subtype)?.value === 'Image');
   const imageBytes = isImage
     ? accountImageXObject(stream.dictionary, {resolve}).decodedBytes
     : 0;
   let decoded = compressed;
+  if (filters.length === 0) {
+    charge(Math.max(decoded.byteLength, imageBytes));
+    return {data: decoded, isImage};
+  }
   for (let index = 0; index < filters.length; index++) {
-    const filter = filters[index];
+    const {name: filter, parms} = filters[index];
     if (filter === 'Crypt') fail('/Crypt streams are unsupported');
     if (IMAGE_CODECS.has(filter)) {
       if (index !== filters.length - 1) fail('an image codec must end the filter pipeline');
-      return accountImageXObject(stream.dictionary, {resolve}).decodedBytes;
+      charge(accountDctImage(stream.dictionary, {resolve}, decoded).decodedBytes);
+      return {data: null, isImage: true};
     }
     if (FLATE.has(filter)) decoded = decodeFlateBounded(decoded, MAX_DECODED_STREAM_BYTES, pako);
-    else if (LZW.has(filter)) decoded = decodeLzwBounded(decoded, MAX_DECODED_STREAM_BYTES);
-    else if (RUN_LENGTH.has(filter)) decoded = decodeRunLengthBounded(decoded, MAX_DECODED_STREAM_BYTES);
+    else if (LZW.has(filter)) {
+      decoded = decodeLzwBounded(decoded, MAX_DECODED_STREAM_BYTES, lzwEarlyChange(parms, objects));
+    } else if (RUN_LENGTH.has(filter)) decoded = decodeRunLengthBounded(decoded, MAX_DECODED_STREAM_BYTES);
     else if (ASCII_HEX.has(filter)) decoded = decodeAsciiHexBounded(decoded, MAX_DECODED_STREAM_BYTES);
     else if (ASCII_85.has(filter)) decoded = decodeAscii85Bounded(decoded, MAX_DECODED_STREAM_BYTES);
     else fail(`unsupported stream filter /${filter}`);
+    charge(decoded.byteLength);
   }
-  return Math.max(decoded.byteLength, imageBytes);
+  if (isImage && imageBytes > decoded.byteLength) charge(imageBytes - decoded.byteLength);
+  return {data: decoded, isImage};
+}
+
+const INLINE_IMAGE_KEYS = new Map([
+  ['BPC', 'BitsPerComponent'], ['CS', 'ColorSpace'], ['D', 'DecodeParms'],
+  ['DP', 'DecodeParms'], ['F', 'Filter'], ['H', 'Height'], ['IM', 'ImageMask'],
+  ['I', 'Interpolate'], ['W', 'Width'],
+]);
+
+function inlineDictionary(parser, start) {
+  const entries = new Map();
+  for (;;) {
+    const key = parser.nextToken();
+    if (key === null) {
+      parser.position = start;
+      return null;
+    }
+    if (key.type === 'keyword' && key.value === 'ID') {
+      return {type: 'dict', entries, dataStart: key.end};
+    }
+    if (key.type !== 'name') {
+      // A bare BI operator without a name/ID attribute list is not an inline
+      // image. Resume ordinary content tokenization immediately after BI.
+      parser.position = start;
+      return null;
+    }
+    const canonical = INLINE_IMAGE_KEYS.get(key.value) ?? key.value;
+    if (entries.has(canonical)) fail(`duplicate inline image key /${canonical}`);
+    entries.set(canonical, parser.parseValue());
+  }
+}
+
+function inlineEnd(source, dataStart) {
+  let marker = source.indexOf('EI', dataStart);
+  while (marker !== -1) {
+    const previous = source[marker - 1];
+    const following = source[marker + 2];
+    if (
+      (previous === '\n' || previous === '\r') &&
+      following !== undefined &&
+      (WHITESPACE.has(following.charCodeAt(0)) || DELIMITERS.has(following))
+    ) {
+      let dataEnd = marker - 1;
+      if (previous === '\n' && source[dataEnd - 1] === '\r') dataEnd--;
+      if (dataEnd >= dataStart) return {dataEnd, next: marker + 2};
+    }
+    marker = source.indexOf('EI', marker + 2);
+  }
+  return null;
+}
+
+function scanInlineImages(decoded, objects, charge) {
+  const source = latin1.decode(decoded);
+  const parser = new Parser(source, objects);
+  while (parser.position < source.length) {
+    let token;
+    try {
+      token = parser.nextToken();
+    } catch (error) {
+      // Non-text streams can contain lexer delimiters. Never rewind and rescan
+      // the offending token; only a recognized inline image is grammar-strict.
+      if (error instanceof UnsupportedStreamSyntaxError) continue;
+      throw error;
+    }
+    if (token === null) break;
+    if (token.type !== 'keyword' || token.value !== 'BI') continue;
+    const dictionary = inlineDictionary(parser, token.end);
+    if (dictionary === null) continue;
+    let dataStart = dictionary.dataStart;
+    if (source.startsWith('\r\n', dataStart)) dataStart += 2;
+    else if (WHITESPACE.has(source.charCodeAt(dataStart))) dataStart++;
+    else fail('inline image ID is not followed by whitespace');
+    const end = inlineEnd(source, dataStart);
+    if (end === null) fail('inline image ID has no well-formed EOL+EI+delimiter');
+    const stream = {dictionary};
+    const filters = filtersIn(dictionary, objects);
+    decodeStream(
+      decoded.subarray(dataStart, end.dataEnd),
+      stream,
+      filters,
+      objects,
+      charge,
+      true,
+    );
+    parser.position = end.next;
+  }
+}
+
+function validateObjectStream(stream, decoded, objects, addObjects) {
+  const resolve = (value) => resolveObject(value, objects);
+  const nValue = stream.dictionary.entries.get('N');
+  const firstValue = stream.dictionary.entries.get('First');
+  const n = nValue === undefined ? undefined : resolve(nValue);
+  const first = firstValue === undefined ? undefined : resolve(firstValue);
+  if (n?.type !== 'number' || !Number.isSafeInteger(n.value) || n.value < 0) {
+    fail('object stream /N is not a non-negative safe integer');
+  }
+  addObjects(n.value);
+  if (first?.type !== 'number' || !Number.isSafeInteger(first.value) || first.value < 0) {
+    fail('object stream /First is not a non-negative safe integer');
+  }
+  if (first.value > decoded.byteLength) fail('object stream /First exceeds its decoded bytes');
+  const headerSource = latin1.decode(decoded.subarray(0, first.value));
+  const parser = new Parser(headerSource, new Map());
+  for (let index = 0; index < n.value * 2; index++) {
+    const token = parser.nextToken();
+    if (token?.type !== 'number' || !Number.isSafeInteger(token.value) || token.value < 0) {
+      fail('object stream header does not contain exactly 2N non-negative integers');
+    }
+  }
+  parser.skipIgnored();
+  if (parser.position !== headerSource.length) {
+    fail('object stream header pair count does not match /N');
+  }
+  return n.value;
 }
 
 /**
@@ -538,25 +710,47 @@ export function checkDecodedStreamLimits(input) {
   try {
     // One code unit per input byte keeps token offsets equal to byte offsets.
     const source = latin1.decode(bytes);
-    const {objects, streams} = inventory(source);
+    const inventoryResult = inventory(source);
+    const {objects, streams} = inventoryResult;
     let documentDecodedBytes = 0;
-    for (const stream of streams) {
-      const filters = filtersIn(stream.dictionary, objects);
-      const accounted = decodedStreamSize(
-        bytes.subarray(stream.dataStart, stream.dataEnd),
-        stream,
-        filters,
-        objects,
-      );
-      documentDecodedBytes += accounted;
-      if (documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
+    let objectCount = inventoryResult.objectCount;
+    const charge = (amount) => {
+      documentDecodedBytes += amount;
+      if (!Number.isSafeInteger(documentDecodedBytes) || documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
         throw new ResourceLimitError(
           `decoded document streams exceed ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
         );
       }
+    };
+    for (const stream of streams) {
+      const filters = filtersIn(stream.dictionary, objects);
+      const {data, isImage} = decodeStream(
+        bytes.subarray(stream.dataStart, stream.dataEnd),
+        stream,
+        filters,
+        objects,
+        charge,
+      );
+      const typeValue = stream.dictionary.entries.get('Type');
+      const type = typeValue === undefined ? undefined : resolveObject(typeValue, objects);
+      if (type?.type === 'name' && type.value === 'ObjStm') {
+        if (data === null) fail('object stream has no decoded member bytes');
+        validateObjectStream(stream, data, objects, (count) => {
+          objectCount += count;
+          if (objectCount > MAX_OBJECTS) {
+            throw new ResourceLimitError(`PDF object count exceeds ${MAX_OBJECTS}`);
+          }
+        });
+      }
+      if (isImage) continue;
+      scanInlineImages(data, objects, charge);
     }
   } catch (error) {
-    if (error instanceof ResourceLimitError || error instanceof UnsupportedStreamSyntaxError) {
+    if (
+      error instanceof ResourceLimitError ||
+      error instanceof UnsupportedStreamSyntaxError ||
+      error instanceof UnsupportedStreamFilterError
+    ) {
       throw error;
     }
     if (error instanceof DecodeError) {

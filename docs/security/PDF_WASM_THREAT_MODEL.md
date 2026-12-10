@@ -279,8 +279,12 @@ decoded per stream, 256 MiB decoded per document, 200,000 objects, nesting depth
 conservative object-aware tokenizer: comments, nested/escaped literal strings,
 hex strings, escaped `#xx` names, arrays, dictionaries, and indirect references
 are parsed before stream bytes are counted. `/Length`, `/Filter`, and filter-array
-entries resolve through indirect objects. Conventional object streams and xref
-streams pass through the same bounded single-Flate path. Inventory is one
+entries resolve through indirect objects with one composed-path depth counter.
+Conventional object streams and xref streams use the same bounded codec pipeline.
+Every `/ObjStm` adds its resolved `/N` to the 200,000-object inventory before the
+cap check, and its `/First` header must contain exactly `2N` non-negative integer
+operands. `/DecodeParms` scalar/array forms resolve through the same guard;
+LZW `/EarlyChange` must be 0 or 1. Inventory is one
 left-to-right pass with no raw-candidate/suffix re-scan. True forward `/Length`
 uses one provisional `endstream`/`endobj` boundary and validates it after the
 forward scalar is inventoried. Every indirect `/Length`, including one already
@@ -296,14 +300,29 @@ JavaScript stack/depth `RangeError` is normalized to the same typed boundary. A
 stream without a conclusive dictionary/length/filter, an ambiguous or missing
 reference, or any `UnsupportedStreamSyntax` condition fails closed as
 `OpenFailed`; encrypted files are also rejected before PDFium. Raw streams count
-their raw bytes. Filter arrays run left to right with 64 MiB output at every stage
-and 256 MiB aggregate decoded bytes per document: Flate (bounded pako chunks),
-LZW, RunLength, ASCIIHex, and ASCII85 are decoded in JavaScript. DCT, JPX, JBIG2,
-and CCITT terminate the pipeline and are charged
-`ceil(width × height × bitsPerComponent × components / 8)` without allocating
-pixels. Image dimensions are capped at 64M pixels; invalid dimensions, unknown
-color spaces (conservatively four components), `/Crypt`, unknown filters, and
-codecs after an image codec fail closed. The main thread also enforces
+their raw bytes. Filter arrays run left to right with 64 MiB output at every stage;
+**every intermediate and final stage output** is added to the 256 MiB cumulative
+document budget before the next stage. Flate (bounded pako chunks), LZW,
+RunLength, ASCIIHex, and ASCII85 are decoded in JavaScript. DCT terminates an
+XObject pipeline and is accounted from its JPEG SOF precision, height, width, and
+component count; dictionary dimensions/color/BPC must agree when present and a
+missing/malformed SOF fails closed. JPX, JBIG2, and CCITT are unsupported in v1
+and return typed `UnsupportedStreamFilter`; dimensions are never guessed.
+Dictionary-accounted images charge `height × ceil(width × bitsPerComponent ×
+components / 8)`, including DeviceN's nested component-name count. Image pixels
+are capped at 64M, and width/height/BPC must be positive safe integers.
+
+Every decoded non-image stream is scanned conservatively for `BI ... ID ... EI`
+inline images using PDF tokens (literal and hex strings do not create operators).
+Attribute abbreviations, bounded EOL+EI+delimiter discovery, dimensions, filters,
+and decode parameters share the same accounting. Inline Flate/LZW/RunLength/raw
+images are accounted; all inline image codecs, including DCT, are rejected in v1.
+A recognized `ID` without a well-formed `EI` fails closed. `/Crypt`, unknown
+filters, invalid dimensions, and codecs after an image codec also fail closed.
+The R2 scope is the object inventory including object streams, plus the
+reference-depth budget for preflight resolution paths; PDFium's internal
+page/resource traversal is bounded by object count, the memory ceiling, and the
+deadline. The main thread also enforces
 wall-clock deadlines and calls `worker.terminate()` on breach. Server-side
 metadata parsing (`pdf-lib`, `processPdf` in `packages/server/src/assets.ts`)
 runs under the 15 MiB and 500-page caps and a cooperative parse deadline
@@ -337,8 +356,19 @@ PDFium. Exactly 200,000 minimal object definitions pass, 200,001 definitions,
 within one second with zero engine opens. LZW, Flate-wrapped RunLength,
 ASCII85+Flate, and double-Flate bombs hit the same 64 MiB per-stream cap; the
 200,000-square-pixel image rejects by dimensions while exactly 64M DeviceGray
-8-bpc pixels (64,000,000 bytes) is accepted. `/Crypt` fails closed. The real
-generated corpus also opens and renders. Chromium and WebKit probes drive the
+8-bpc pixels (64,000,000 bytes) is accepted. DCT SOF/dictionary mismatches and
+missing SOF fail closed; JPX/JBIG2/CCITT and inline DCT return typed unsupported
+errors before PDFium. A 32-name DeviceN image exceeds its computed image budget,
+and a 1×64,000,000 one-bit row-padded image accounts to exactly 64,000,000 bytes.
+Inline Flate/LZW/RunLength bombs fail before PDFium while a small raw inline
+image opens and non-white pixels render. ObjStm `/N` overflow and header-pair
+mismatches reject; the valid N=1 object stream opens. Five two-stage streams
+prove intermediate outputs count toward 256 MiB even when finals are tiny.
+`DecodeParms` direct/indirect/scalar/array EarlyChange-0 vectors and an actual
+valid EarlyChange-0 document pass; 64+64 composed reference chains and indirect
+`/Type /XRef` sections reject. `/Crypt` fails closed. The approved real corpus
+uses only FlateDecode and DCTDecode and still opens and renders. Chromium and
+WebKit probes drive the
 production worker renderer through the huge page and indirect bomb: resource
 `name`/`code` survive the protocol, both queued huge-page operations reject, the
 old worker terminates exactly once, and a valid document opens on a fresh worker.
@@ -597,13 +627,13 @@ value needs security review and an updated corpus run.
 | Server metadata parse | 10 s cooperative deadline (`PDF_PARSE_BUDGET_MS`) | `processPdf` in `packages/server/src/assets.ts` | Existing; cooperative — cannot preempt the synchronous parse; release blocker, §8 |
 | Page side | 14,400 pt (200 in) | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
 | Page area | 25,000,000 pt² | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
-| Decoded stream | 64 MiB per stream | object-aware facade preflight in `js/resource-limits.mjs` and bounded codecs in `js/decoders.mjs` | Implemented for raw, Flate, LZW, RunLength, ASCIIHex, ASCII85, and arbitrary supported pipelines; DCT/JPX/JBIG2/CCITT accounted from image dimensions; unknown/`Crypt` rejected |
-| Decoded document | 256 MiB total | object-aware facade preflight | Implemented across final decoded streams and dimension-accounted image streams |
-| Objects | 200,000 per document | single-pass preflight object-definition count | Enforced before PDFium; exactly 200,000 accepted and 200,001 rejected |
-| Object references | 64 indirect links | iterative `/Length`/`/Filter` resolver | Enforced before PDFium; both properties resolve through the same depth guard and cycle checks |
-| Xref sections | 4096 | single-pass conventional/xref-stream inventory | Enforced before PDFium |
+| Decoded stream | 64 MiB per stream/inline image | object-aware facade preflight in `js/resource-limits.mjs` and bounded codecs in `js/decoders.mjs` | Implemented for raw, Flate, LZW/EarlyChange, RunLength, ASCIIHex, ASCII85, and supported pipelines; XObject DCT accounted from self-describing SOF with dictionary agreement checks; JPX/JBIG2/CCITT and all inline codecs rejected |
+| Decoded document | 256 MiB total | object-aware facade preflight | Every intermediate and final decode-stage output plus inline/DCT image charges count cumulatively |
+| Objects | 200,000 per document including ObjStm members | single-pass inventory plus validated `/ObjStm /N` and `/First` pair accounting | Enforced before PDFium; exactly 200,000 accepted and 200,001 rejected |
+| Object references | 64 indirect links per composed preflight path | iterative `/Length`/`/Filter`/`/DecodeParms` resolver | Enforced into filter-array members and parms; LZW EarlyChange 0/1 supported |
+| Xref sections | 4096 | single-pass conventional inventory plus guarded indirect `/Type /XRef` resolution | Enforced before PDFium |
 | Object nesting | 64 | recursive array/dictionary nesting guard in preflight | Preflight implemented and stack-normalized |
-| Image pixels | 64M pixels; decoded image still subject to 64 MiB | dimension-only image XObject accounting | Implemented for DeviceGray/RGB/CMYK, ICCBased-N, image masks, and conservative unknown color spaces |
+| Image pixels | 64M pixels; decoded image still subject to 64 MiB | DCT SOF or row-padded dictionary accounting | Positive integral dimensions/BPC; DeviceGray/RGB/CMYK, ICCBased-N, nested DeviceN names, and image masks; inline raw/decoded images included |
 | Streams | 100,000 object definitions | single-pass preflight inventory cap | Implemented for preflight work bounding |
 | Tokens / scan work | 1,000,000 tokens / 64 MiB work units | single-pass preflight cursor accounting | Implemented; excess fails closed as `OpenFailed` |
 | Open deadline | 5 s | main-thread watchdog, then `terminate()` | Default |
@@ -629,9 +659,11 @@ and 256 MiB total permits at most four maximum-size decoded streams while retain
 headroom for engine state and pixels. These values are caps, not allocation
 targets. Every accepted non-image decoded stage runs once during preflight and
 again when PDFium consumes it; this duplicates CPU work, while output-capped
-buffers fail at 64 MiB rather than materializing excess output. Image codecs are
-not decoded in JavaScript: dimensions provide the decoded-byte charge and PDFium
-performs the only image decode. The bounded inflater is exact direct dependency
+buffers fail at 64 MiB rather than materializing excess output. DCT pixels are not
+decoded in JavaScript: JPEG SOF metadata provides the row-padded decoded-byte
+charge and PDFium performs the only image decode. JPX/JBIG2/CCITT and inline image
+codecs are rejected as unsupported compatibility restrictions rather than being
+metered by guesses. The bounded inflater is exact direct dependency
 `pako@1.0.11`
 (MIT AND Zlib, both already allowlisted), shared with the existing pdf-lib
 transitive dependency. Pako 2 was evaluated during the probe but rejected because
@@ -819,7 +851,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 34 committed synthetic fixtures and their hash/provenance record:
+Generate the 49 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -862,6 +894,15 @@ license, byte counts, and SHA-256 values are in
 | `xref-stream.pdf` | Valid Flate `/XRef` stream passes and renders. |
 | `corrupt-length.pdf`, `missing-length.pdf` | Exact stream bounds are inconclusive; both fail closed with `OpenFailed`. |
 | `multiple-filter.pdf` | Two valid stacked Flate filters are decoded under both stream budgets, then open and render. |
+| `inline-bomb-{flate,lzw,runlength}.pdf` | Decoded content `BI/ID/EI` image data hits the same 64 MiB cap before PDFium. |
+| `inline-valid.pdf` | Raw 2×2 DeviceGray inline image opens and renders non-white pixels. `inline-dct.pdf` and `inline-missing-ei.pdf` reject typed before engine open; literal/hex-string false positives and BI-without-ID controls pass preflight. |
+| `object-stream-bomb.pdf` | Declared `/N` charges 200,000 members in addition to outer objects and rejects before pair validation or engine open. `object-stream.pdf` has exactly one header pair and opens. Pair mismatches reject in direct tests. |
+| `jpx-unsupported.pdf`, `jbig2-unsupported.pdf`, `ccitt-unsupported.pdf` | Typed `UnsupportedStreamFilter` before PDFium; no guessed dimensions. |
+| `dct-mismatch.pdf` | Valid JPEG SOF disagrees with dictionary Width and fails closed; the approved corpus's valid DCT images still open/render. |
+| `device-n-too-many.pdf` | Thirty-two nested DeviceN names produce a row-padded size over 64 MiB and reject before PDFium. Direct tests cover a 1×64M one-bit valid row-padded boundary and malformed zero/fractional dimensions/BPC. |
+| `early-change-zero.pdf` | Independently packed EarlyChange-0 page content opens; direct, indirect, scalar, and array DecodeParms forms pass preflight. |
+| `composed-reference-depth.pdf`, `xref-indirect-type.pdf` | Composed 64+64 references and indirect xref typing hit their shared budgets before PDFium. |
+| In-memory aggregate-stage input | Five double-Flate streams each expose a 64 MiB intermediate and tiny final bytes; cumulative staging rejects before PDFium without committing a >200 KB artifact. |
 | `encrypted-stream.pdf` | The encrypted envelope is rejected before PDFium with `OpenFailed`. |
 
 For the five active-content fixtures, `active-content.test.mjs` observes zero
@@ -872,8 +913,8 @@ filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
 spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 34 committed PDFs plus
-provenance under the recorded Node/zlib runtime and byte-compares every one of the 34 PDFs and records.
+a browser case. A separate determinism test regenerates all 49 committed PDFs plus
+provenance under the recorded Node/zlib runtime and byte-compares every one of the 49 PDFs and records.
 The 15 MiB worst case is synthesized in memory by the active-content test; the
 separate `--include-worst-case` generator option can materialize identical bytes
 on demand but is gitignored and deliberately excluded from the provenance list.
@@ -929,7 +970,8 @@ it downloads and verifies four exact-commit recipe files. Typecheck, docs checks
 | OFL-1.1 font license not yet in the allowlist | Open if a Noto pack ships, gate item 5 | Add the license and notice in Plan 1d Task 4; do not ship fonts without it, or record the system-font decision. |
 | ~~PDF audit/metrics implementation (Plan 5) and the exact audit table~~ | **Closed 2026-12-10** | Migration `0014_pdf_audit_events`, atomic mutation audit, best-effort read audit, bounded counters, and the §6 contract are implemented and tested. |
 | ~~CSP violation metric collection needs a client-to-server report path~~ | **Closed 2026-12-10** | Both CSPs emit `report-uri /api/csp-report`; the Go BFF forwards credential-free and Node counts bounded directive/disposition labels without recording URLs. |
-| Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | No supported-codec cap residual remains: every accepted filter stage is output-bounded or image-dimension accounted; `/Crypt` and unknown filters fail closed. Object definitions, reference depth, xref sections, nesting, tokens, and scan work are bounded before PDFium. This does not claim a PDFium memory sandbox escape is impossible. |
+| Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | Every accepted decode stage is output-bounded and cumulatively charged; DCT uses JPEG SOF metadata, all decoded non-image streams are searched for inline images, ObjStm members count toward object inventory, and composed resolution paths share depth. `/Crypt`, unknown filters, unresolved metadata, and malformed inline/object-stream syntax fail closed. No supported-codec accounting bypass is known. This does not claim a PDFium memory sandbox escape is impossible. |
+| JPX/JBIG2/CCITT XObjects and all inline image codecs unsupported in v1 | Intentional compatibility restriction, not an accounting residual | Return typed `UnsupportedStreamFilter` before PDFium rather than guessing metadata. The approved corpus needs only FlateDecode and DCTDecode; enabling these codecs later requires exact self-describing accounting and a new security review. |
 | Browser-level active-content proof (SubmitForm/DOM/network sinks) and XFA-only documents | Open, release blocker R3 | Build-flag/artifact assertion plus host-realm sentinels; a real-browser probe or signed acceptance is required. |
 | **R-PDF-BUILD-INTROSPECTION** — the prebuilt PDFium WASM does not expose its compiled GN args, and artifact SHA-256 does not prove reproducibility | **Accepted evidence limitation for Task 5; not production sign-off** | CI checks the exact reviewed `8046d` recipe commit, `pdf_enable_v8=false`, `pdf_enable_xfa=false`, null V8 isolate, pinned binary hashes, and active-content behavior. Do not upgrade this to a claim of binary introspection or a reproducible-build attestation. A self-built, reproducible engine is required if that stronger guarantee becomes mandatory. |
 | Remaining resource-gate evidence | Open outside R1/R2 | Exact page-side/area boundaries and measured 400 MB worker/500-page memory evidence remain separate TH-07/gate-item-3 work; no supported stream codec remains uncapped in preflight. |

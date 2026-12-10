@@ -1,0 +1,109 @@
+import {deflateSync} from 'node:zlib';
+import {describe, expect, test} from 'vitest';
+import {
+  MAX_DECODED_STREAM_BYTES,
+  MAX_OBJECTS,
+  MAX_XREF_SECTIONS,
+  checkDecodedStreamLimits,
+} from '../js/resource-limits.mjs';
+
+function pdfWithStream(dictionary, data, extraObjects = '') {
+  return Buffer.concat([
+    Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Length ${data.length} ${dictionary} >>\nstream\n`, 'latin1'),
+    data,
+    Buffer.from(`\nendstream\nendobj\n${extraObjects}`, 'latin1'),
+  ]);
+}
+
+function composedFilterChain(firstDepth, secondDepth) {
+  const data = deflateSync(Buffer.from('q Q\n'));
+  const objects = [];
+  let objectNumber = 2;
+  for (let index = 0; index < firstDepth; index++) {
+    objects.push(`${objectNumber} 0 obj ${index + 1 === firstDepth ? `[${objectNumber + 1} 0 R]` : `${objectNumber + 1} 0 R`} endobj\n`);
+    objectNumber++;
+  }
+  for (let index = 0; index < secondDepth; index++) {
+    objects.push(`${objectNumber} 0 obj ${index + 1 === secondDepth ? '/FlateDecode' : `${objectNumber + 1} 0 R`} endobj\n`);
+    objectNumber++;
+  }
+  return pdfWithStream(`/Filter 2 0 R`, data, objects.join(''));
+}
+
+function indirectXrefSectionAtCap() {
+  const prefix = `%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(MAX_XREF_SECTIONS)}`;
+  return Buffer.concat([
+    Buffer.from(prefix, 'latin1'),
+    pdfWithStream('/Type 2 0 R', Buffer.alloc(0), '2 0 obj /XRef endobj\n'),
+  ]);
+}
+
+function objectStreamWithDeclaredN(count) {
+  const decoded = Buffer.from('6 0 << >>');
+  return pdfWithStream(
+    `/Type /ObjStm /N ${count} /First 4 /Filter /FlateDecode`,
+    deflateSync(decoded),
+  );
+}
+
+function aggregateStageBomb() {
+  const final = deflateSync(Buffer.from('q Q\n'));
+  const intermediate = Buffer.concat([
+    final,
+    Buffer.alloc(MAX_DECODED_STREAM_BYTES - final.length),
+  ]);
+  const encoded = deflateSync(intermediate);
+  const chunks = [Buffer.from('%PDF-1.7\n', 'latin1')];
+  for (let index = 1; index <= 5; index++) {
+    chunks.push(
+      Buffer.from(`${index} 0 obj\n<< /Length ${encoded.length} /Filter [/FlateDecode /FlateDecode] >>\nstream\n`, 'latin1'),
+      encoded,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    );
+  }
+  return Buffer.concat(chunks);
+}
+
+describe('composed preflight budgets', () => {
+  test('shares reference depth from the filter chain into its array element', () => {
+    expect(() => checkDecodedStreamLimits(composedFilterChain(32, 32))).not.toThrow();
+    expect(() => checkDecodedStreamLimits(composedFilterChain(64, 64))).toThrow(
+      expect.objectContaining({code: 'ResourceLimitExceeded'}),
+    );
+  });
+
+  test('counts an indirect /Type /XRef toward the xref section cap', () => {
+    expect(() => checkDecodedStreamLimits(indirectXrefSectionAtCap())).toThrow(/xref section count exceeds 4096/);
+  });
+
+  test('charges ObjStm declared members against MAX_OBJECTS before pair validation', () => {
+    expect(() => checkDecodedStreamLimits(objectStreamWithDeclaredN(MAX_OBJECTS))).toThrow(
+      expect.objectContaining({code: 'ResourceLimitExceeded'}),
+    );
+  });
+
+  test('does not let a self-describing ObjStm codec skip member accounting', () => {
+    const jpeg = Uint8Array.from([
+      0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xff, 0xd9,
+    ]);
+    const stream = pdfWithStream(
+      `/Type /ObjStm /N ${MAX_OBJECTS} /First 4 /Filter /DCTDecode`,
+      jpeg,
+    );
+    expect(() => checkDecodedStreamLimits(stream)).toThrow();
+  });
+
+  test('rejects an ObjStm whose header does not contain exactly 2N integers', () => {
+    const stream = pdfWithStream(
+      '/Type /ObjStm /N 2 /First 4 /Filter /FlateDecode',
+      deflateSync(Buffer.from('6 0 << >>')),
+    );
+    expect(() => checkDecodedStreamLimits(stream)).toThrow(/object stream|ObjStm/i);
+  });
+
+  test('charges intermediate stages to the aggregate even when every final stream is tiny', () => {
+    expect(() => checkDecodedStreamLimits(aggregateStageBomb())).toThrow(
+      expect.objectContaining({code: 'ResourceLimitExceeded'}),
+    );
+  });
+});

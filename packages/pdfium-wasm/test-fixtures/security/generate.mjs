@@ -450,14 +450,14 @@ function deepReference() {
   }});
 }
 
-function xrefChain() {
+function xrefChain(count = 4097) {
   return Buffer.from(
-    `%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(4097)}%%EOF\n`,
+    `%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(count)}%%EOF\n`,
     'latin1',
   );
 }
 
-function packLzw(codes) {
+function packLzw(codes, earlyChange = 1) {
   const bytes = [];
   let bits = 0;
   let pending = 0;
@@ -479,7 +479,7 @@ function packLzw(codes) {
     } else if (code !== 257) {
       if (previous !== -1 && nextCode < 4096) {
         nextCode++;
-        if (nextCode + 1 >= (1 << width) && width < 12) width++;
+        if (nextCode + earlyChange >= (1 << width) && width < 12) width++;
       }
       previous = code;
     }
@@ -507,14 +507,25 @@ function streamBombLzw() {
   return document({content: (pdf) => pdf.addStream('/Filter /LZWDecode', lzwBomb())});
 }
 
-function streamBombRunLength() {
+function runLengthBytes() {
   const encoded = Buffer.alloc(2 * Math.ceil((DECODED_STREAM_LIMIT + 1) / 128) + 1);
   for (let offset = 0; offset < encoded.length - 1; offset += 2) encoded[offset] = 129;
   encoded[encoded.length - 1] = 128;
+  return encoded;
+}
+
+function streamBombRunLength() {
   return document({content: (pdf) => pdf.addStream(
     '/Filter [/FlateDecode /RunLengthDecode]',
-    deflateSync(encoded),
+    deflateSync(runLengthBytes()),
   )});
+}
+
+function jpegHeader(width, height, components = 1, precision = 8) {
+  const bytes = [0xff, 0xd8, 0xff, 0xc0, 0, 8 + 3 * components, precision];
+  bytes.push(height >>> 8, height & 0xff, width >>> 8, width & 0xff, components);
+  for (let component = 0; component < components; component++) bytes.push(component + 1, 0x11, 0);
+  return Buffer.from([...bytes, 0xff, 0xd9]);
 }
 
 function imageXObject(huge) {
@@ -522,8 +533,8 @@ function imageXObject(huge) {
   return document({objects({pdf}) {
     pdf.addStream(
       `/Subtype /Image /Width ${side} /Height ${side} /ColorSpace /DeviceGray ` +
-      '/BitsPerComponent 8 /Filter /DCTDecode',
-      Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+      `/BitsPerComponent 8 /Filter ${huge ? '/FlateDecode' : '/DCTDecode'}`,
+      huge ? deflateSync(Buffer.from([0])) : jpegHeader(side, side),
     );
   }});
 }
@@ -565,6 +576,99 @@ function stackedFlateBomb() {
 
 function cryptFilter() {
   return document({content: (pdf) => pdf.addStream('/Filter /Crypt', 'synthetic encrypted stream')});
+}
+
+function inlineStream(filters, data, dimensions = '/W 1 /H 1 /CS /G /BPC 8') {
+  return Buffer.concat([
+    Buffer.from(`q\nBI ${dimensions} ${filters ? `/F ${filters} ` : ''}ID\n`, 'latin1'),
+    data,
+    Buffer.from('\nEI\nQ\n', 'latin1'),
+  ]);
+}
+
+function inlineBomb(filter, data) {
+  return document({content: (pdf) => pdf.addStream('', inlineStream(filter, data))});
+}
+
+function inlineValid() {
+  return document({content: (pdf) => pdf.addStream(
+    '',
+    inlineStream('', Buffer.from([0, 64, 128, 255]), '/W 2 /H 2 /CS /G /BPC 8'),
+  )});
+}
+
+function inlineDct() {
+  return document({content: (pdf) => pdf.addStream('', inlineStream('/DCTDecode', jpegHeader(1, 1)))});
+}
+
+function inlineMissingEi() {
+  return document({content: (pdf) => pdf.addStream(
+    '',
+    Buffer.from('q BI /W 1 /H 1 /CS /G /BPC 8 ID\nunterminated-inline-data Q\n'),
+  )});
+}
+
+function objectStreamBomb() {
+  return document({objects({pdf}) {
+    pdf.addStream(
+      `/Type /ObjStm /N 200000 /First 4 /Filter /FlateDecode`,
+      deflateSync(Buffer.from('6 0 << >>')),
+    );
+  }});
+}
+
+function unsupportedImageCodec(codec) {
+  return document({content: (pdf) => pdf.addStream(`/Filter /${codec}`, Buffer.from([0]))});
+}
+
+function dctDictionaryMismatch() {
+  return document({objects({pdf}) {
+    pdf.addStream(
+      '/Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode',
+      jpegHeader(3, 2, 3),
+    );
+  }});
+}
+
+function deviceNTooManyComponents() {
+  const names = Array.from({length: 32}, (_, index) => `/Ink${index}`).join(' ');
+  return document({objects({pdf}) {
+    pdf.addStream(
+      `/Subtype /Image /Width 64000000 /Height 1 /BitsPerComponent 1 ` +
+      `/ColorSpace [/DeviceN [${names}] /DeviceCMYK] /Filter /FlateDecode`,
+      deflateSync(Buffer.from([0])),
+    );
+  }});
+}
+
+function earlyChangeZeroDocument() {
+  const data = packLzw([256, ...Array.from({length: 600}, () => 32), 257], 0);
+  return document({content: (pdf) => pdf.addStream(
+    '/Filter [/LZWDecode] /DecodeParms [<< /EarlyChange 0 >>]',
+    data,
+  )});
+}
+
+function composedReferenceDepth() {
+  return document({content: (pdf) => {
+    const data = deflateSync(Buffer.from('q Q\n'));
+    const first = pdf.reserve();
+    let previous = first;
+    for (let depth = 0; depth < 128; depth++) {
+      const next = pdf.reserve();
+      pdf.set(previous, depth === 63 ? `[${next} 0 R]` : `${next} 0 R`);
+      previous = next;
+    }
+    pdf.set(previous, '/FlateDecode');
+    return pdf.addRawStream(`/Length ${data.length} /Filter ${first} 0 R`, data);
+  }});
+}
+
+function indirectXrefStreamAtCap() {
+  return Buffer.concat([
+    xrefChain(4096),
+    Buffer.from('1 0 obj\n<< /Length 0 /Type 2 0 R >>\nstream\n\nendstream\nendobj\n2 0 obj /XRef endobj\n', 'latin1'),
+  ]);
 }
 
 const FIXTURES = [
@@ -743,7 +847,7 @@ const FIXTURES = [
     id: 'image-200000-square',
     file: 'image-huge.pdf',
     bytes: imageXObject(true),
-    notes: 'A tiny DCT image dictionary declaring 200000 square pixels; dimensions reject it without decoding pixels.',
+    notes: 'A tiny Flate image dictionary declaring 200000 square pixels; dimensions reject it without decoding pixels.',
   },
   {
     id: 'image-64m-pixel-boundary',
@@ -768,6 +872,96 @@ const FIXTURES = [
     file: 'crypt-filter.pdf',
     bytes: cryptFilter(),
     notes: 'A stream explicitly using /Crypt; unsupported encrypted pipelines fail closed before PDFium.',
+  },
+  {
+    id: 'inline-flate-bomb',
+    file: 'inline-bomb-flate.pdf',
+    bytes: inlineBomb('/FlateDecode', compressedBomb()),
+    notes: 'Inline BI/ID/EI image with Flate expansion past 64 MiB; decoded content streams must be scanned.',
+  },
+  {
+    id: 'inline-lzw-bomb',
+    file: 'inline-bomb-lzw.pdf',
+    bytes: inlineBomb('/LZWDecode', lzwBomb()),
+    notes: 'Inline LZW image bomb; encoded data windows cannot hide it from the shared stream budget.',
+  },
+  {
+    id: 'inline-runlength-bomb',
+    file: 'inline-bomb-runlength.pdf',
+    bytes: inlineBomb('[/FlateDecode /RunLengthDecode]', deflateSync(runLengthBytes())),
+    notes: 'Inline stacked Flate/RunLength bomb in a compact literal Flate envelope.',
+  },
+  {
+    id: 'inline-valid-gray-2x2',
+    file: 'inline-valid.pdf',
+    bytes: inlineValid(),
+    notes: 'Valid raw 2x2 DeviceGray inline image; must open and have non-white rendered pixels.',
+  },
+  {
+    id: 'inline-dct-unsupported',
+    file: 'inline-dct.pdf',
+    bytes: inlineDct(),
+    notes: 'Inline DCT images fail closed with UnsupportedStreamFilter even though XObject DCT has SOF accounting.',
+  },
+  {
+    id: 'inline-missing-ei',
+    file: 'inline-missing-ei.pdf',
+    bytes: inlineMissingEi(),
+    notes: 'BI attributes reach ID but no EOL+EI+delimiter exists; parsing must fail closed.',
+  },
+  {
+    id: 'object-stream-large-n',
+    file: 'object-stream-bomb.pdf',
+    bytes: objectStreamBomb(),
+    notes: 'ObjStm declares 200000 members in addition to outer objects; cap accounting precedes header pair validation.',
+  },
+  {
+    id: 'jpx-unsupported',
+    file: 'jpx-unsupported.pdf',
+    bytes: unsupportedImageCodec('JPXDecode'),
+    notes: 'JPX is unsupported in v1 and rejects with UnsupportedStreamFilter before PDFium.',
+  },
+  {
+    id: 'jbig2-unsupported',
+    file: 'jbig2-unsupported.pdf',
+    bytes: unsupportedImageCodec('JBIG2Decode'),
+    notes: 'JBIG2 is unsupported in v1 rather than dimension-guessed.',
+  },
+  {
+    id: 'ccitt-unsupported',
+    file: 'ccitt-unsupported.pdf',
+    bytes: unsupportedImageCodec('CCITTFaxDecode'),
+    notes: 'CCITT is unsupported in v1 rather than trusting dimensions.',
+  },
+  {
+    id: 'dct-dictionary-sof-mismatch',
+    file: 'dct-mismatch.pdf',
+    bytes: dctDictionaryMismatch(),
+    notes: 'Dictionary Width 4 disagrees with JPEG SOF Width 3; self-describing accounting fails closed.',
+  },
+  {
+    id: 'device-n-32-components',
+    file: 'device-n-too-many.pdf',
+    bytes: deviceNTooManyComponents(),
+    notes: 'Nested DeviceN has 32 names; row-padded decoded accounting must reject the resulting image size.',
+  },
+  {
+    id: 'lzw-early-change-zero-valid',
+    file: 'early-change-zero.pdf',
+    bytes: earlyChangeZeroDocument(),
+    notes: 'Valid 600-space page content using an independently packed EarlyChange 0 LZW vector.',
+  },
+  {
+    id: 'composed-reference-depth-128',
+    file: 'composed-reference-depth.pdf',
+    bytes: composedReferenceDepth(),
+    notes: 'A 64-link /Filter chain composed with a 64-link array-element chain; shared depth accounting must reject.',
+  },
+  {
+    id: 'xref-indirect-type-over-cap',
+    file: 'xref-indirect-type.pdf',
+    bytes: indirectXrefStreamAtCap(),
+    notes: '4096 conventional sections plus an indirect /Type /XRef stream; guarded resolution must count section 4097.',
   },
   {
     id: 'encrypted-stream-unsupported',

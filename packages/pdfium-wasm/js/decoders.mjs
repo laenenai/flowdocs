@@ -275,8 +275,8 @@ function resolved(entries, key, resolve) {
 function imageNumber(entries, key, resolve, fallback) {
   const value = resolved(entries, key, resolve);
   if (value === undefined && fallback !== undefined) return fallback;
-  if (value?.type !== 'number' || !Number.isFinite(value.value) || value.value < 0) {
-    throw new ResourceLimitError(`image /${key} is non-finite, negative, or not numeric`);
+  if (value?.type !== 'number' || !Number.isSafeInteger(value.value) || value.value <= 0) {
+    throw new ResourceLimitError(`image /${key} is not a positive safe integer`);
   }
   return value.value;
 }
@@ -292,7 +292,13 @@ function imageComponents(entries, resolve) {
     const family = resolve ? resolve(colorSpace.values[0]) : colorSpace.values[0];
     if (family?.type !== 'name') return 4;
     if (family.value === 'Indexed' || family.value === 'I' || family.value === 'Separation') return 1;
-    if (family.value === 'DeviceN') return Math.max(1, colorSpace.values.length - 2);
+    if (family.value === 'DeviceN' && colorSpace.values.length > 1) {
+      const names = resolve ? resolve(colorSpace.values[1]) : colorSpace.values[1];
+      if (names?.type !== 'array' || names.values.length === 0) {
+        throw new ResourceLimitError('DeviceN color space has no component names array');
+      }
+      return names.values.length;
+    }
     if (family.value === 'ICCBased' && colorSpace.values.length > 1) {
       const profile = resolve ? resolve(colorSpace.values[1]) : colorSpace.values[1];
       const components = imageNumber(profile?.entries ?? new Map(), 'N', resolve, 3);
@@ -300,6 +306,20 @@ function imageComponents(entries, resolve) {
     }
   }
   return 4;
+}
+
+function checkedImageSize(width, height, bitsPerComponent, components, budgets) {
+  const pixels = width * height;
+  const streamCap = budgets.streamCap ?? DEFAULT_STREAM_CAP;
+  const pixelCap = budgets.pixelCap ?? MAX_IMAGE_PIXELS;
+  if (!Number.isSafeInteger(pixels) || pixels > pixelCap) {
+    throw new ResourceLimitError(`image pixel count exceeds ${pixelCap}`);
+  }
+  const decodedBytes = height * Math.ceil(width * bitsPerComponent * components / 8);
+  if (!Number.isSafeInteger(decodedBytes) || decodedBytes <= 0 || decodedBytes > streamCap) {
+    throw new ResourceLimitError(`decoded image exceeds ${streamCap} bytes`);
+  }
+  return {decodedBytes};
 }
 
 export function accountImageXObject(dict, budgets = {}) {
@@ -315,17 +335,75 @@ export function accountImageXObject(dict, budgets = {}) {
   const width = imageNumber(entries, 'Width', resolve);
   const height = imageNumber(entries, 'Height', resolve);
   const bitsPerComponent = imageMask ? 1 : imageNumber(entries, 'BitsPerComponent', resolve, 8);
-  if (bitsPerComponent === 0) throw new ResourceLimitError('image /BitsPerComponent must be positive');
   const components = imageMask ? 1 : imageComponents(entries, resolve);
-  const pixels = width * height;
-  const streamCap = budgets.streamCap ?? DEFAULT_STREAM_CAP;
-  const pixelCap = budgets.pixelCap ?? MAX_IMAGE_PIXELS;
-  if (!Number.isSafeInteger(pixels) || pixels > pixelCap) {
-    throw new ResourceLimitError(`image pixel count exceeds ${pixelCap}`);
+  return checkedImageSize(width, height, bitsPerComponent, components, budgets);
+}
+
+const JPEG_SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce]);
+
+function jpegStartOfFrame(input) {
+  if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) {
+    malformed('DCT stream has no JPEG SOI marker');
   }
-  const decodedBytes = Math.ceil(pixels * bitsPerComponent * components / 8);
-  if (!Number.isSafeInteger(decodedBytes) || decodedBytes < 0 || decodedBytes > streamCap) {
-    throw new ResourceLimitError(`decoded image exceeds ${streamCap} bytes`);
+  let position = 2;
+  while (position + 3 < input.length) {
+    if (input[position] !== 0xff) malformed('DCT stream has an invalid JPEG marker prefix');
+    while (position < input.length && input[position] === 0xff) position++;
+    if (position >= input.length) break;
+    const marker = input[position++];
+    if (marker === 0x00) malformed('DCT stream has stuffed data before SOF');
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (position + 1 >= input.length) malformed('DCT stream has a truncated JPEG segment');
+    const length = (input[position] << 8) | input[position + 1];
+    if (length < 2 || position + length > input.length) {
+      malformed('DCT stream has an invalid JPEG segment length');
+    }
+    if (JPEG_SOF.has(marker)) {
+      if (length < 8 || position + 7 >= input.length) malformed('DCT SOF segment is truncated');
+      const precision = input[position + 2];
+      const height = (input[position + 3] << 8) | input[position + 4];
+      const width = (input[position + 5] << 8) | input[position + 6];
+      const components = input[position + 7];
+      if (
+        !Number.isSafeInteger(precision) || precision <= 0 ||
+        width <= 0 || height <= 0 || components <= 0 || length !== 8 + 3 * components
+      ) {
+        malformed('DCT SOF has invalid dimensions or component layout');
+      }
+      return {width, height, precision, components};
+    }
+    if (marker === 0xda || marker === 0xd9) break;
+    position += length;
   }
-  return {decodedBytes};
+  return malformed('DCT stream ends before a supported SOF segment');
+}
+
+export function accountDctImage(dict, budgets = {}, input) {
+  if (dict?.type !== 'dict' || !(dict.entries instanceof Map)) {
+    return malformed('DCT image has no dictionary');
+  }
+  const frame = jpegStartOfFrame(input);
+  const resolve = budgets.resolve;
+  for (const [key, actual] of [
+    ['Width', frame.width], ['Height', frame.height], ['BitsPerComponent', frame.precision],
+  ]) {
+    if (dict.entries.has(key) && imageNumber(dict.entries, key, resolve) !== actual) {
+      return malformed(`DCT /${key} disagrees with JPEG SOF`);
+    }
+  }
+  const mask = resolved(dict.entries, 'ImageMask', resolve);
+  if (mask?.value === true || mask?.value === 'true') {
+    return malformed('DCT cannot be an image mask');
+  }
+  if (dict.entries.has('ColorSpace')) {
+    const components = imageComponents(dict.entries, resolve);
+    if (components !== frame.components) malformed('DCT /ColorSpace disagrees with JPEG SOF');
+  }
+  return checkedImageSize(
+    frame.width,
+    frame.height,
+    frame.precision,
+    frame.components,
+    budgets,
+  );
 }

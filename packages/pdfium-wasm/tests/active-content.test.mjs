@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import childProcess from 'node:child_process';
 import fs, {readFileSync} from 'node:fs';
+import {deflateSync} from 'node:zlib';
 import {afterAll, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
 import {loadPdfium} from '../js/pdfium-glue.mjs';
 import {PDFiumLibrary} from '../vendor/pdfium/pdfium.mjs';
@@ -168,7 +169,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(34);
+    expect(provenance.fixtures).toHaveLength(49);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -243,6 +244,21 @@ function expectResourceLimit(operation) {
   });
   expect(violation.message).toMatch(/^ResourceLimitExceeded: /);
   return violation;
+}
+
+function aggregateStageBomb() {
+  const final = deflateSync(Buffer.from('q Q\n'));
+  const intermediate = Buffer.concat([final, Buffer.alloc(64 * 1024 * 1024 - final.length)]);
+  const encoded = deflateSync(intermediate);
+  const chunks = [Buffer.from('%PDF-1.7\n', 'latin1')];
+  for (let index = 1; index <= 5; index++) {
+    chunks.push(
+      Buffer.from(`${index} 0 obj\n<< /Length ${encoded.length} /Filter [/FlateDecode /FlateDecode] >>\nstream\n`, 'latin1'),
+      encoded,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    );
+  }
+  return Buffer.concat(chunks);
 }
 
 describe('resource limits fail closed with a typed error', () => {
@@ -350,6 +366,68 @@ describe('resource limits fail closed with a typed error', () => {
     expect(() => facade.open_document(fixture('crypt-filter.pdf')))
       .toThrow(/^OpenFailed: UnsupportedStreamSyntax: .*Crypt/);
     expect(pdfiumOpenCalls, 'PDFium must not open an encrypted stream pipeline').toBe(0);
+  });
+
+  test('opens and renders a valid small inline image', () => {
+    const doc = facade.open_document(fixture('inline-valid.pdf'));
+    try {
+      expect(doc.page_count()).toBe(1);
+      const info = doc.page_info(0);
+      const rgba = doc.render_tile(0, info.crop_box, 0.25, 0);
+      expect(rgba.some((byte, index) => index % 4 !== 3 && byte !== 255)).toBe(true);
+    } finally {
+      doc.free();
+    }
+  });
+
+  test('counts the valid ObjStm header pair boundary and opens its document', () => {
+    const doc = facade.open_document(fixture('object-stream.pdf'));
+    try {
+      expect(doc.page_count()).toBe(1);
+    } finally {
+      doc.free();
+    }
+  });
+
+  test('opens a valid independently packed LZW EarlyChange zero stream', () => {
+    const doc = facade.open_document(fixture('early-change-zero.pdf'));
+    try {
+      expect(doc.page_count()).toBe(1);
+    } finally {
+      doc.free();
+    }
+  });
+
+  test.each([
+    'inline-bomb-flate.pdf',
+    'inline-bomb-lzw.pdf',
+    'inline-bomb-runlength.pdf',
+    'object-stream-bomb.pdf',
+    'device-n-too-many.pdf',
+    'composed-reference-depth.pdf',
+    'xref-indirect-type.pdf',
+  ])('rejects nested object/image expansion before PDFium within one second: %s', (name) => {
+    const started = performance.now();
+    expectResourceLimit(() => facade.open_document(fixture(name)));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(pdfiumOpenCalls, 'PDFium must not open nested object/image expansion').toBe(0);
+  });
+
+  test.each([
+    'jpx-unsupported.pdf',
+    'jbig2-unsupported.pdf',
+    'ccitt-unsupported.pdf',
+    'inline-dct.pdf',
+    'dct-mismatch.pdf',
+    'inline-missing-ei.pdf',
+  ])('fails closed on unsupported or inconclusive image syntax before PDFium: %s', (name) => {
+    expect(() => facade.open_document(fixture(name))).toThrow(/^OpenFailed: /);
+    expect(pdfiumOpenCalls, 'PDFium must not open unsupported image syntax').toBe(0);
+  });
+
+  test('rejects aggregate intermediate expansion with tiny final streams before PDFium', () => {
+    expectResourceLimit(() => facade.open_document(aggregateStageBomb()));
+    expect(pdfiumOpenCalls, 'PDFium must not open an intermediate aggregate bomb').toBe(0);
   });
 
   test('rejects quadratic apparent object headers within the preflight work budget', () => {
