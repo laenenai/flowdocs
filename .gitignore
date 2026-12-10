@@ -30,3 +30,6 @@ packages/pdfium-wasm/test-fixtures/generated/
 
 # Fetched Tier 2 public PDF fixtures (rebuild with node scripts/pdf-corpus/fetch-public.mjs).
 packages/pdfium-wasm/test-fixtures/public/
+
+# Generated page-by-page PDF visual review artifacts (PNGs and contact sheet).
+reports/pdf-corpus-review/
