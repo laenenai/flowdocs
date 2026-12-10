@@ -1,7 +1,9 @@
 # Read-only Word/PPT review — design
 
 **Date:** 2026-12-10
-**Status:** draft for approval
+**Status:** superseded by
+`2026-12-10-office-to-pdf-review-design.md` (server-side commercial conversion).
+Kept as the record of the client-side Option 2 fallback.
 **Scope:** read-only `.docx` and `.pptx` assets with FlowDoc-native comments.
 No Office editing, saving, or round-tripping. PDF page thumbnails are a
 separate change.
