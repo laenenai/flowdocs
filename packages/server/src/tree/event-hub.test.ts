@@ -59,6 +59,24 @@ function moved(
   };
 }
 
+function renamed(
+  treeVersion: number,
+  nodeId: string,
+  label: string,
+  labelOnly = false,
+): TreeEvent {
+  return {
+    type: 'tree.node.renamed',
+    treeVersion,
+    nodeId,
+    parentId: ROOT_A,
+    position: 1,
+    label,
+    ...(labelOnly ? {labelOnly: true as const} : {}),
+    at: AT,
+  };
+}
+
 function row(
   eventSeq: number,
   documentId: string,
@@ -287,6 +305,73 @@ describe('createTreeEventHub', () => {
     const wire = JSON.stringify(viewerMessages);
     expect(wire).not.toContain('restoredFrom');
     expect(wire).not.toContain('tree.restored');
+    await hub.stop();
+  });
+
+  it('marks a recipient invalidation label-only for a lone label-only rename', async () => {
+    const {hub, rows, snapshots} = harness({rows: []});
+    const messages = await collect(hub, {
+      documents: [DOC_A], lastEventSeq: null, access: {...ACCESS, role: 'viewer'},
+    });
+    const base = snapshot(DOC_A, 2, [ROOT_A, CHILD_A]);
+    snapshots[DOC_A] = {
+      ...base,
+      nodes: base.nodes.map((node) =>
+        node.id === CHILD_A ? {...node, label: 'Renamed child'} : node,
+      ),
+    } as TreeSnapshot;
+    rows.push(row(1, DOC_A, 2, renamed(2, CHILD_A, 'Renamed child', true)));
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 1, treeVersion: 2});
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      type: 'recipient', documentId: DOC_A,
+      delivery: {type: 'tree.invalidated', labelOnly: true},
+    });
+    await hub.stop();
+  });
+
+  it('keeps a recipient invalidation structural for a moved row', async () => {
+    const {hub, rows, snapshots} = harness({rows: []});
+    const messages = await collect(hub, {
+      documents: [DOC_A], lastEventSeq: null, access: {...ACCESS, role: 'viewer'},
+    });
+    snapshots[DOC_A] = snapshot(DOC_A, 2, [ROOT_A]);
+    rows.push(row(1, DOC_A, 2, moved(2, CHILD_A, 0)));
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 1, treeVersion: 2});
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    expect(messages).toHaveLength(1);
+    const delivery = messages[0]?.type === 'recipient' ? messages[0].delivery : null;
+    expect(delivery).toMatchObject({type: 'tree.invalidated'});
+    expect(delivery).not.toHaveProperty('labelOnly');
+    await hub.stop();
+  });
+
+  it('keeps a batched label-only rename and structural move structural', async () => {
+    const {hub, rows, snapshots} = harness({rows: []});
+    const messages = await collect(hub, {
+      documents: [DOC_A], lastEventSeq: null, access: {...ACCESS, role: 'viewer'},
+    });
+    const base = snapshot(DOC_A, 3, [ROOT_A]);
+    snapshots[DOC_A] = {
+      ...base,
+      nodes: base.nodes.map((node) =>
+        node.id === ROOT_A ? {...node, label: 'Renamed root'} : node,
+      ),
+    } as TreeSnapshot;
+    rows.push(
+      row(1, DOC_A, 2, renamed(2, CHILD_A, 'Renamed child', true)),
+      row(2, DOC_A, 3, moved(3, CHILD_A, 0)),
+    );
+    await hub.handleNotification({documentId: DOC_A, eventSeq: 2, treeVersion: 3});
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    expect(messages).toHaveLength(1);
+    const delivery = messages[0]?.type === 'recipient' ? messages[0].delivery : null;
+    expect(delivery).toMatchObject({type: 'tree.invalidated'});
+    expect(delivery).not.toHaveProperty('labelOnly');
     await hub.stop();
   });
 

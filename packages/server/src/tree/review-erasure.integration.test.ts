@@ -24,6 +24,9 @@ import {
 } from './privacy.js';
 import {acceptSection} from './section-review.js';
 import {setSectionBlockLock} from './section-locks.js';
+import {renameSectionTitle} from './authoring.js';
+import {createTreeRoomInvalidator, registerTreeRoomInvalidator} from './connection-invalidator.js';
+import {listTreeContentDocumentIds, loadTreeEventHead, loadTreeRoomEventHead, loadTreeRows} from './tree-db.js';
 
 const harness = createReviewHarness('review-erasure');
 
@@ -307,6 +310,50 @@ describe.skipIf(!TEST_DATABASE_URL)('tree review evidence erasure', () => {
         holdId: hold.holdId,
         administrator: {id: 'privacy-admin', name: 'Privacy Administrator'},
       });
+    }
+  });
+
+  it('approves erasure when the newest tree event is a label-only title rename', async () => {
+    const tree = await harness.newTree();
+    const overview = (await loadTreeRows(tree.documentId)).find(
+      (row) => row.id === tree.overviewNodeId,
+    )!;
+    expect(overview.contentDocumentId).not.toBeNull();
+
+    const closed: string[] = [];
+    const invalidator = createTreeRoomInvalidator({
+      closeConnections: (documentId) => closed.push(documentId),
+      listTreeContentDocumentIds,
+      // Mirrors production: the room fence reads the room head.
+      loadTreeEventHead: (treeId) => loadTreeRoomEventHead([treeId]),
+      now: Date.now,
+      reconciliationMs: 60_000,
+    });
+    const unregister = registerTreeRoomInvalidator(invalidator);
+    try {
+      const renamed = await renameSectionTitle({
+        documentId: tree.documentId,
+        baseVersion: tree.treeVersion,
+        actor: reviewOwner,
+        claims: ownerClaims,
+        bus: tree.bus,
+        nodeId: tree.overviewNodeId,
+        contentDocumentId: overview.contentDocumentId!,
+        label: 'Renamed overview',
+      });
+      expect(renamed.treeVersion).toBe(tree.treeVersion + 1);
+      // The full SSE cursor advances, but the room fence must not.
+      expect(await loadTreeEventHead([tree.documentId])).toBeGreaterThan(
+        await loadTreeRoomEventHead([tree.documentId]),
+      );
+
+      await expect(requestAndApproveErasure(tree)).resolves.toBeUndefined();
+      expect(closed).toEqual(
+        expect.arrayContaining([overview.contentDocumentId!]),
+      );
+    } finally {
+      unregister();
+      invalidator.close();
     }
   });
 });

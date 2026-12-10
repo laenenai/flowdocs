@@ -566,8 +566,8 @@ function EditorWorkspace({
           authorizationGeneration={authorizationGeneration}
           authorizationToken={accessToken}
         />
-        {sections !== undefined ? (
-          <SectionPolicyPlugin blocks={blocks} sections={sections} />
+        {sections !== undefined || blocks !== undefined ? (
+          <SectionPolicyPlugin blocks={blocks} sections={sections ?? {}} />
         ) : null}
 
         {pendingComment === null ? (

@@ -5,7 +5,7 @@ import {requireDocumentAccess, type AccessClaims} from '../auth.js';
 import {getDocumentLocation} from '../db.js';
 import type {TreeHostRegistry} from '../templates/tree-manifest.js';
 import {HttpError} from '../types.js';
-import {addTreeNode, removeTreeNode, renameTreeNode} from './authoring.js';
+import {addTreeNode, findSectionNodeByContentDocument, removeTreeNode, renameSectionTitle, renameTreeNode} from './authoring.js';
 import {isReservedTreeOwner, toTreeClaims as selectTreeClaims} from './claims.js';
 import type {TreeEventBus} from './event-bus.js';
 import {moveNode} from './move.js';
@@ -177,6 +177,33 @@ export function mountTreeAuthoringRoutes(
     res.json(await removeTreeNode({
       documentId,
       nodeId: requiredId(pathParam(req, 'nodeId'), 'nodeId'),
+      baseVersion,
+      actor: access.actor,
+      claims,
+      bus: deps.bus,
+      ...(deps.hostRegistry === undefined ? {} : {hostRegistry: deps.hostRegistry}),
+    }));
+  }));
+
+  app.patch('/api/documents/:id/section-title', asyncRoute(async (req, res) => {
+    const contentDocumentId = requireUuid(pathParam(req, 'id'));
+    const access = await requireDocumentAccess(req, contentDocumentId, 'write');
+    const baseVersion = requiredVersion(req.headers['if-match']);
+    const body = bodyFields(req.body, ['label']);
+    const target = await findSectionNodeByContentDocument(contentDocumentId);
+    if (target === null) throw new HttpError(404, 'Section not found', 'SectionNotFound');
+    const location = await getDocumentLocation(target.treeId);
+    if (location === null) throw new HttpError(404, 'Document not found');
+    const claims = selectTreeClaims(access, {
+      treeId: target.treeId, bucket: location.bucket, key: location.key,
+      nodeId: target.nodeId, documentId: contentDocumentId,
+    });
+    if (claims === null) throw new HttpError(403, 'Tree access denied', 'TreeForbidden');
+    res.json(await renameSectionTitle({
+      documentId: target.treeId,
+      nodeId: target.nodeId,
+      contentDocumentId,
+      label: label(body.label),
       baseVersion,
       actor: access.actor,
       claims,

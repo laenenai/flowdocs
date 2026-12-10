@@ -85,6 +85,12 @@ type Subscriber = {
   recipientFresh: Set<string>;
   recipientStates: Map<string, string>;
   recipientReplay: Map<string, string>;
+  /**
+   * Pending recipient invalidation kind per document. Absent means structural
+   * (unknown/reconnect gaps must remount). `version` lets a delivery consume
+   * only the events observed before it started.
+   */
+  recipientPending: Map<string, {structural: boolean; version: number}>;
   recipientTimers: Map<string, ReturnType<typeof setTimeout>>;
   recipientFlushing: Set<string>;
 };
@@ -131,6 +137,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       subscriber.recipientTimers.clear();
       subscriber.recipientStates.clear();
       subscriber.recipientReplay.clear();
+      subscriber.recipientPending.clear();
       subscriber.recipientFresh.clear();
       subscriber.recipientFlushing.clear();
       return;
@@ -139,6 +146,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
     if (timer !== undefined) clearTimeout(timer);
     subscriber.recipientTimers.delete(documentId);
     subscriber.recipientStates.delete(documentId);
+    subscriber.recipientPending.delete(documentId);
     subscriber.recipientFlushing.delete(documentId);
     cursorProjections.deleteForDocument(documentId);
   }
@@ -263,10 +271,26 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       const hash = recipientProjectionHash(snapshot);
       const previous = subscriber.recipientReplay.get(documentId) ?? subscriber.recipientStates.get(documentId);
       subscriber.recipientReplay.delete(documentId);
+      const pending = subscriber.recipientPending.get(documentId);
+      // No pending evidence (e.g. an unknown reconnect gap) stays structural.
+      const structural = pending?.structural ?? true;
+      const pendingVersion = pending?.version;
       if (forceSnapshot || previous === undefined) {
         if (!sendRecipient(subscriber, documentId, {type: 'tree.snapshot', cursor: issueCursor(subscriber, deliveredEventSeq), snapshot}, hash)) return;
       } else if (previous !== hash) {
-        if (!sendRecipient(subscriber, documentId, {type: 'tree.invalidated', cursor: issueCursor(subscriber, deliveredEventSeq)}, hash)) return;
+        const cursor = issueCursor(subscriber, deliveredEventSeq);
+        const delivery: RecipientTreeDelivery = structural
+          ? {type: 'tree.invalidated', cursor}
+          : {type: 'tree.invalidated', cursor, labelOnly: true};
+        if (!sendRecipient(subscriber, documentId, delivery, hash)) return;
+      }
+      // Consume only the rows observed before this delivery. A structural event
+      // noted while the projection loaded must remain pending.
+      if (
+        pendingVersion !== undefined &&
+        subscriber.recipientPending.get(documentId)?.version === pendingVersion
+      ) {
+        subscriber.recipientPending.delete(documentId);
       }
       // Hidden-only success is silent but still advances. Projection errors and
       // rejected transports leave the cursor untouched for an automatic retry.
@@ -294,6 +318,22 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
     subscriber.recipientTimers.set(documentId, timer);
   }
 
+  function noteRecipientRow(subscriber: Subscriber, row: TreeEventRow): void {
+    const labelOnly = row.event.type === 'tree.node.renamed' && row.event.labelOnly === true;
+    const pending = subscriber.recipientPending.get(row.documentId);
+    if (pending === undefined) {
+      subscriber.recipientPending.set(row.documentId, {
+        structural: !labelOnly,
+        version: 1,
+      });
+      return;
+    }
+    // Any structural row in the coalescing window keeps the delivery
+    // structural; only an all-label-only window may skip the remount.
+    pending.structural = pending.structural || !labelOnly;
+    pending.version += 1;
+  }
+
   async function flushRecipientOnce(subscriber: Subscriber): Promise<void> {
     if (expired(subscriber)) {
       closeSubscriber(subscriber);
@@ -315,6 +355,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
       if (subscriber.closed || row.eventSeq <= subscriber.recipientReadSeq || !subscriber.documents.has(row.documentId)) continue;
       subscriber.recipientReadSeq = row.eventSeq;
       seen.add(row.documentId);
+      noteRecipientRow(subscriber, row);
       scheduleRecipient(subscriber, row.documentId);
     }
     for (const documentId of documents) {
@@ -512,6 +553,7 @@ export function createTreeEventHub(deps: TreeEventHubDeps): TreeEventHub {
         recipientExpiry: expiryValues.length > 0 ? Math.min(...expiryValues) : recipientCursorExpiry(input.access),
         recipientCursor: recipient ? input.recipientCursor ?? null : null,
         recipientFresh: new Set(), recipientStates: new Map(), recipientReplay: new Map(),
+        recipientPending: new Map(),
         recipientTimers: new Map(), recipientFlushing: new Set(),
       };
       subscribers.add(subscriber);

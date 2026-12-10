@@ -123,6 +123,8 @@ export type TreeEvent = {
   position?: number;
   label?: string;
   previousLabel?: string;
+  /** A label-only title edit; the client refreshes the label without remounting editors. */
+  labelOnly?: boolean;
   from?: {parentId: string | null; position: number};
   to?: {parentId: string | null; position: number};
   removal?: 'subtree' | 'promote';

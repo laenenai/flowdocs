@@ -380,7 +380,9 @@ export async function loadTreeRoomEventHead(
   const result = await db.query<{head: string | number}>(
     `SELECT COALESCE(MAX(event_seq), 0)::text AS head
        FROM document_tree_events
-      WHERE document_id = ANY($1::text[]) AND review_only = false`,
+      WHERE document_id = ANY($1::text[])
+        AND review_only = false
+        AND payload->>'labelOnly' IS DISTINCT FROM 'true'`,
     [documentIds],
   );
   return Number(result.rows[0]?.head ?? 0);

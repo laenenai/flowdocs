@@ -84,7 +84,12 @@ export type RecipientTreeSnapshot =
     };
 
 export type RecipientTreeDelivery =
-  | {type: 'tree.invalidated'; cursor: string}
+  | {
+      type: 'tree.invalidated';
+      cursor: string;
+      /** Set only when every newly observed event was a label-only rename. */
+      labelOnly?: boolean;
+    }
   | {type: 'tree.snapshot'; cursor: string; snapshot: RecipientTreeSnapshot};
 
 // Cursors are process-local bearer references, not a portable event log API. A

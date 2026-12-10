@@ -314,6 +314,75 @@ func TestCollabTokenResolvesASectionContentDocumentToItsTree(t *testing.T) {
 	}
 }
 
+func TestCollabTokenTreeScopeMintsAPrefixedTokenWithoutADocumentBinding(t *testing.T) {
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
+
+	w := f.do(collabRequest(http.MethodGet, documentQuery()+"&scope=tree", f.sessionCookie()))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %q", w.Code, http.StatusOK, w.Body.String())
+	}
+	var response struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response error = %v", err)
+	}
+	claims := f.parseToken(t, response.Token)
+	if claims.Doc != "" {
+		t.Errorf("doc = %q, want no document binding", claims.Doc)
+	}
+	if want := ".flowdoc-tree/" + testDocumentID + "/"; claims.Prefix != want {
+		t.Errorf("prefix = %q, want %q", claims.Prefix, want)
+	}
+	if claims.Bucket != "default" || claims.Role != token.RoleOwner {
+		t.Errorf("bucket/role = %q/%q, want default/owner", claims.Bucket, claims.Role)
+	}
+	if len(claims.TreeGrants) != 1 || claims.TreeGrants[0].TreeID != testDocumentID {
+		t.Errorf("treeGrants = %+v, want the requested tree", claims.TreeGrants)
+	}
+}
+
+func TestCollabTokenTreeScopeUsesTheResolvedTreeForAContentDocument(t *testing.T) {
+	metadata := treeMetadata()
+	metadata.ContentDocumentID = testContentDocumentID
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: metadata})
+
+	w := f.do(collabRequest(
+		http.MethodGet,
+		"documentId="+url.QueryEscape(testContentDocumentID)+"&scope=tree",
+		f.sessionCookie(),
+	))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %q", w.Code, http.StatusOK, w.Body.String())
+	}
+	var response struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response error = %v", err)
+	}
+	claims := f.parseToken(t, response.Token)
+	if claims.Doc != "" {
+		t.Errorf("doc = %q, want no document binding", claims.Doc)
+	}
+	if want := ".flowdoc-tree/" + testDocumentID + "/"; claims.Prefix != want {
+		t.Errorf("prefix = %q, want the resolved tree prefix %q", claims.Prefix, want)
+	}
+}
+
+func TestCollabTokenRejectsAnUnknownScope(t *testing.T) {
+	f := newCollabFixture(t, &fakeMetadataChecker{metadata: treeMetadata()})
+
+	w := f.do(collabRequest(http.MethodGet, documentQuery()+"&scope=branch", f.sessionCookie()))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusBadRequest)
+	}
+	if f.checker.calls != 0 {
+		t.Errorf("checker called %d times, want 0", f.checker.calls)
+	}
+	assertNoToken(t, w)
+}
+
 func TestCollabTokenRejectsATreeOutsideTheDemoBucket(t *testing.T) {
 	metadata := treeMetadata()
 	metadata.Bucket = "acme"

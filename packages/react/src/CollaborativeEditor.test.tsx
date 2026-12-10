@@ -14,6 +14,24 @@ vi.mock('./useCollaborationSession', () => ({
   useCollaborationSession: vi.fn(),
 }));
 
+const policyCapture = vi.hoisted(() => ({
+  props: null as null | {sections?: unknown; blocks?: unknown},
+}));
+
+vi.mock('./sections/SectionPolicyPlugin', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./sections/SectionPolicyPlugin')>();
+  return {
+    ...actual,
+    SectionPolicyPlugin: (
+      props: Parameters<typeof actual.SectionPolicyPlugin>[0],
+    ) => {
+      policyCapture.props = props;
+      return actual.SectionPolicyPlugin(props);
+    },
+  };
+});
+
 const sessions: CollaborationSession[] = [];
 const provider = {
   configuration: {websocketProvider: {status: 'connected'}},
@@ -25,6 +43,7 @@ const provider = {
 };
 
 beforeEach(() => {
+  policyCapture.props = null;
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
@@ -94,5 +113,29 @@ describe('CollaborativeEditor real editable enforcement', () => {
     expect(surface()).toBe(retainedSurface);
     expect(screen.getByRole('button', {name: 'Replace'})).not.toBeNull();
     expect(screen.getByRole('button', {name: 'Replace all'})).not.toBeNull();
+  });
+
+  it('mounts the block policy plugin when only blocks are supplied', async () => {
+    const blocks = {
+      'block-locked': {
+        blockId: 'block-locked',
+        label: 'Summary',
+        instructions: null,
+        locked: true,
+      },
+    };
+    render(
+      <CollaborativeEditor
+        collabUrl="ws://collab.test"
+        documentId="doc-blocks-only"
+        readOnly={false}
+        placeholder="Document"
+        user={{id: 'actor', name: 'Actor', color: '#000000'}}
+        blocks={blocks}
+      />,
+    );
+
+    await waitFor(() => expect(policyCapture.props).not.toBeNull());
+    expect(policyCapture.props).toMatchObject({blocks, sections: {}});
   });
 });

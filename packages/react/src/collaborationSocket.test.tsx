@@ -89,6 +89,18 @@ describe('useCollaborationSocket', () => {
     expect(socket?.connect).not.toHaveBeenCalled();
   });
 
+  it('does not create or connect a socket for an empty url', async () => {
+    const {result} = renderHook(() => useCollaborationSocket(''));
+
+    expect(result.current).toBeNull();
+    expect(providerMock.instances).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(providerMock.instances).toHaveLength(0);
+  });
+
   it('ends up with exactly one live, connecting socket under StrictMode', async () => {
     const {result} = renderHook(() => useCollaborationSocket('ws://test'), {
       wrapper: StrictMode,

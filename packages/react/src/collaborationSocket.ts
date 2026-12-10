@@ -15,8 +15,9 @@ export type CollaborationSocket = HocuspocusProviderWebsocket;
  *
  * The hook owns the socket's lifecycle: unmounting (or changing `url`)
  * clears the pending connect and destroys the socket, while attached
- * providers only ever detach. Render the page's editors once the hook
- * returns a non-null socket.
+ * providers only ever detach. An empty `url` creates nothing and returns
+ * `null`, so a page without a configured collaboration URL stays inert.
+ * Render the page's editors once the hook returns a non-null socket.
  */
 export function useCollaborationSocket(
   url: string,
@@ -24,6 +25,11 @@ export function useCollaborationSocket(
   const [socket, setSocket] = useState<CollaborationSocket | null>(null);
 
   useEffect(() => {
+    if (url === '') {
+      setSocket(null);
+      return undefined;
+    }
+
     const created = new HocuspocusProviderWebsocket({
       autoConnect: false,
       url,

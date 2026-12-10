@@ -8,15 +8,20 @@ import {ensureBuiltInTreeTemplates} from '../templates/default-tree.js';
 import type {TemplateRecord} from '../templates/types.js';
 import {
   addTreeNode,
+  findSectionNodeByContentDocument,
   removeTreeNode,
+  renameSectionTitle,
   renameTreeNode,
   transactTreeMove,
   type AuthoringInput,
 } from './authoring.js';
 import {MemoryTreeEventBus} from './event-bus.js';
 import {instantiateTree} from './instantiate.js';
+import type {TreeClaims} from './types.js';
 
 const CLAIMS = {role: 'owner', scope: 'tree-wide', binding: {}} as const;
+const EDITOR_CLAIMS = {role: 'editor', scope: 'tree-wide', binding: {}} as const;
+const VIEWER_CLAIMS = {role: 'viewer', scope: 'tree-wide', binding: {}} as const;
 const owner = {id: 'authoring-owner', name: 'Tree Owner'};
 const actor = {id: 'authoring-actor', name: 'Actual Caller'};
 const treeIds: string[] = [];
@@ -44,7 +49,11 @@ async function newTree(template: TemplateRecord) {
     claims: CLAIMS,
     bus,
   });
-  return {documentId, created, input};
+  const inputAs = (baseVersion: number, claims: TreeClaims): AuthoringInput => ({
+    ...input(baseVersion),
+    claims,
+  });
+  return {documentId, created, input, inputAs};
 }
 
 async function contentIds(documentId: string): Promise<string[]> {
@@ -54,6 +63,38 @@ async function contentIds(documentId: string): Promise<string[]> {
     [documentId],
   );
   return result.rows.map((row) => row.content_document_id);
+}
+
+async function nodeRow(
+  nodeId: string,
+): Promise<{label: string; contentDocumentId: string | null}> {
+  const result = await pool.query<{
+    label: string;
+    content_document_id: string | null;
+  }>(
+    `SELECT label, content_document_id FROM document_nodes WHERE id = $1`,
+    [nodeId],
+  );
+  const row = result.rows[0];
+  if (row === undefined) throw new Error(`Missing node ${nodeId}`);
+  return {label: row.label, contentDocumentId: row.content_document_id};
+}
+
+async function lastTreeEvent(
+  documentId: string,
+): Promise<{labelOnly?: boolean; type: string; label?: string; previousLabel?: string}> {
+  const event = await pool.query<{
+    event: {labelOnly?: boolean; type: string; label?: string; previousLabel?: string};
+  }>(
+    `SELECT payload AS event FROM document_tree_events
+      WHERE document_id = $1
+      ORDER BY event_seq DESC
+      LIMIT 1`,
+    [documentId],
+  );
+  const row = event.rows[0];
+  if (row === undefined) throw new Error(`Missing tree event for ${documentId}`);
+  return row.event;
 }
 
 async function cleanup(): Promise<void> {
@@ -186,5 +227,117 @@ describe.skipIf(!TEST_DATABASE_URL)('tree authoring v1', () => {
       [tree.documentId],
     );
     expect(snapshot.rows[0]?.snapshot.nodes.find((node) => node.id === added.node.id)?.position).toBe(1);
+  });
+
+  it('renames a section title for an editor and emits a label-only event', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    const renamed = await renameSectionTitle({
+      ...tree.inputAs(1, EDITOR_CLAIMS),
+      nodeId: tree.created.rootId,
+      contentDocumentId: before.contentDocumentId!,
+      label: 'Edited title',
+    });
+    expect(renamed.treeVersion).toBe(2);
+    expect(renamed.node.label).toBe('Edited title');
+    expect(await nodeRow(tree.created.rootId)).toMatchObject({
+      label: 'Edited title',
+      contentDocumentId: before.contentDocumentId,
+    });
+    expect(await lastTreeEvent(tree.documentId)).toMatchObject({
+      type: 'tree.node.renamed',
+      labelOnly: true,
+      label: 'Edited title',
+      previousLabel: before.label,
+    });
+  });
+
+  it('forbids a viewer from renaming a section title', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      renameSectionTitle({
+        ...tree.inputAs(1, VIEWER_CLAIMS),
+        nodeId: tree.created.rootId,
+        contentDocumentId: before.contentDocumentId!,
+        label: 'Denied title',
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'TreeForbidden'});
+    expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
+  });
+
+  it('forbids a non-canonical owner claim from renaming a section title', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      renameSectionTitle({
+        ...tree.inputAs(1, {role: 'owner'}),
+        nodeId: tree.created.rootId,
+        contentDocumentId: before.contentDocumentId!,
+        label: 'Legacy owner title',
+      }),
+    ).rejects.toMatchObject({status: 403, code: 'TreeForbidden'});
+    expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
+  });
+
+  it('rejects a section title edit whose content document does not match the node', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      renameSectionTitle({
+        ...tree.inputAs(1, EDITOR_CLAIMS),
+        nodeId: tree.created.rootId,
+        contentDocumentId: randomUUID(),
+        label: 'Wrong target',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'TreeVersionConflict'});
+    expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
+  });
+
+  it('rejects a stale section title edit', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      renameSectionTitle({
+        ...tree.inputAs(0, EDITOR_CLAIMS),
+        nodeId: tree.created.rootId,
+        contentDocumentId: before.contentDocumentId!,
+        label: 'Stale title',
+      }),
+    ).rejects.toMatchObject({status: 409, code: 'TreeVersionConflict'});
+    expect((await nodeRow(tree.created.rootId)).label).toBe(before.label);
+  });
+
+  it('finds a live section node by its content document id', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await expect(
+      findSectionNodeByContentDocument(before.contentDocumentId!),
+    ).resolves.toEqual({treeId: tree.documentId, nodeId: tree.created.rootId});
+    await expect(findSectionNodeByContentDocument(randomUUID())).resolves.toBeNull();
+  });
+
+  it('emits an owner rename without labelOnly', async () => {
+    records = await ensureBuiltInTreeTemplates();
+    const tree = await newTree(records.blankTree);
+    const before = await nodeRow(tree.created.rootId);
+    await renameTreeNode({
+      ...tree.input(1),
+      nodeId: tree.created.rootId,
+      label: 'Owner title',
+    });
+    const event = await lastTreeEvent(tree.documentId);
+    expect(event).toMatchObject({
+      type: 'tree.node.renamed',
+      label: 'Owner title',
+      previousLabel: before.label,
+    });
+    expect(event).not.toHaveProperty('labelOnly');
   });
 });

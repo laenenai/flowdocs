@@ -44,6 +44,29 @@ describe('fetchCollabToken', () => {
     );
   });
 
+  it('asks for a tree-scoped token only when requested', async () => {
+    const fetchMock = vi.mocked(fetch).mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ token: 't', expiresAt: '2026-12-09T12:05:00Z' }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        ),
+    );
+
+    await fetchCollabToken('doc-1');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      '/bff/collab-token?documentId=doc-1',
+    );
+
+    await fetchCollabToken('doc-1', 'tree');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+      '/bff/collab-token?documentId=doc-1&scope=tree',
+    );
+  });
+
   it('returns the decoded token and expiry', async () => {
     const token = {
       token: 'signed-token',

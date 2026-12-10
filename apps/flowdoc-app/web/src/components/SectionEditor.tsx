@@ -3,9 +3,13 @@ import {
   CollaborativeEditor,
   createHttpCommentsAdapter,
   type AssetsConfig,
+  type BlockPolicyMap,
+  type CollaborationSocket,
   type CommandsConfig,
   type CommentsConfig,
+  type EditorStatus,
   type MentionsConfig,
+  type SectionPolicyMap,
 } from 'flowdoc';
 
 import {
@@ -33,12 +37,23 @@ export type SectionEditorProps = {
   mentions?: MentionsConfig;
   /** Host slash commands from the app database, when available. */
   commands?: CommandsConfig;
+  /**
+   * Set by a host that owns the page socket and token. When present the
+   * editor joins through the shared socket and never opens its own.
+   */
+  collabUrl?: string;
+  collaborationSocket?: CollaborationSocket;
+  accessToken?: string;
+  refreshAccessToken?: () => Promise<string | null | undefined>;
+  blocks?: BlockPolicyMap;
+  sections?: SectionPolicyMap;
 };
 
 /**
- * One section's editor. The collaboration room and the minted token are the
- * section content document, never the tree container; the tree id is retained
- * for the host's agent/extension slot.
+ * One section's editor. In self-contained mode it mints a token scoped to the
+ * section content document (the collaboration room), never the tree container.
+ * In shared mode the host supplies the page's tree-scoped token and socket. The
+ * tree id is retained for the host's agent/extension slot.
  */
 export function SectionEditor({
   documentId,
@@ -47,13 +62,35 @@ export function SectionEditor({
   canComment,
   mentions,
   commands,
+  collabUrl,
+  collaborationSocket,
+  accessToken,
+  refreshAccessToken,
+  blocks,
+  sections,
 }: SectionEditorProps) {
+  const shared = collabUrl !== undefined;
   const { user } = useAuth();
-  const { token, error: tokenError, refresh } = useCollabToken(contentDocumentId);
-  const [config, setConfig] = useState<AppConfig | null>(null);
+  // In shared mode the page owns the tree token; an empty document id keeps
+  // this hook inert so no private per-section request is ever made.
+  const {
+    token: mintedToken,
+    error: tokenError,
+    refresh: mintRefresh,
+  } = useCollabToken(shared ? '' : contentDocumentId);
+  const editorToken = shared ? accessToken : (mintedToken ?? undefined);
+  const editorRefresh = shared ? refreshAccessToken : mintRefresh;
+  const [config, setConfig] = useState<AppConfig | null>(
+    shared ? { collabUrl, bucket: '' } : null,
+  );
+  // The boot config fetch is fatal: without it there is no editor to show.
   const [configError, setConfigError] = useState<string | null>(null);
+  // Provider/editor errors are non-fatal: the editor stays mounted so the
+  // shared socket can reconnect and unsynced local edits survive.
+  const [editorError, setEditorError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (shared) return;
     let active = true;
     getAppConfig()
       .then((loaded) => {
@@ -67,10 +104,20 @@ export function SectionEditor({
     return () => {
       active = false;
     };
-  }, []);
+  }, [shared]);
+
+  // A different section means a different room; a stale error banner from the
+  // previous provider must not follow the editor across documents.
+  useEffect(() => {
+    setEditorError(null);
+  }, [contentDocumentId]);
 
   const handleEditorError = useCallback((error: Error) => {
-    setConfigError(error.message);
+    setEditorError(error.message);
+  }, []);
+
+  const handleStatusChange = useCallback((status: EditorStatus) => {
+    if (status === 'connected') setEditorError(null);
   }, []);
 
   const assets = useMemo<AssetsConfig>(
@@ -99,6 +146,16 @@ export function SectionEditor({
     return null;
   }
 
+  // A shared host is still loading its single socket or tree token. Wait for
+  // both instead of falling back to a private socket and per-section mint.
+  if (shared && (collaborationSocket == null || editorToken === undefined)) {
+    return (
+      <div className="loading-panel" aria-busy="true">
+        Preparing the section editor…
+      </div>
+    );
+  }
+
   if (tokenError !== null) {
     return (
       <div className="banner banner-error" role="alert">
@@ -113,7 +170,7 @@ export function SectionEditor({
       </div>
     );
   }
-  if (config === null || token === null) {
+  if (config === null || editorToken === undefined) {
     return (
       <div className="loading-panel" aria-busy="true">
         Preparing the section editor…
@@ -128,14 +185,21 @@ export function SectionEditor({
       data-tree-document-id={documentId}
       data-content-document-id={contentDocumentId}
     >
+      {editorError !== null ? (
+        <div className="banner banner-error" role="status">
+          Collaboration connection lost. Reconnecting… {editorError}
+        </div>
+      ) : null}
       <CollaborativeEditor
         key={contentDocumentId}
         documentId={contentDocumentId}
         collabUrl={config.collabUrl}
-        accessToken={token}
-        refreshAccessToken={refresh}
+        collaborationSocket={collaborationSocket}
+        accessToken={editorToken}
+        refreshAccessToken={editorRefresh}
         user={{ name: user.name, color: user.color }}
         onError={handleEditorError}
+        onStatusChange={handleStatusChange}
         placeholder="Start writing this section…"
         className="app-collaborative-editor"
         readOnly={readOnly}
@@ -143,6 +207,8 @@ export function SectionEditor({
         comments={comments}
         mentions={mentions}
         commands={commands}
+        blocks={blocks}
+        sections={sections}
       />
     </section>
   );

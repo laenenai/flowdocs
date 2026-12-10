@@ -7,7 +7,7 @@ import {
 } from '@codemirror/autocomplete';
 import {defaultKeymap, history, historyKeymap} from '@codemirror/commands';
 import {json} from '@codemirror/lang-json';
-import {yaml} from '@codemirror/lang-yaml';
+import {yaml, yamlLanguage} from '@codemirror/lang-yaml';
 import {
   bracketMatching,
   defaultHighlightStyle,
@@ -16,7 +16,7 @@ import {
   indentUnit,
   syntaxHighlighting,
 } from '@codemirror/language';
-import {lintKeymap} from '@codemirror/lint';
+import {lintGutter, lintKeymap, linter} from '@codemirror/lint';
 import {highlightSelectionMatches, search, searchKeymap} from '@codemirror/search';
 import {Compartment, EditorState, Transaction, type Extension} from '@codemirror/state';
 import {
@@ -26,16 +26,18 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
+  hoverTooltip,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
-import {jsonSchema} from '@valtown/codemirror-json-schema';
-import {yamlSchema} from '@valtown/codemirror-json-schema/yaml';
+import {handleRefresh, jsonSchema, stateExtensions} from '@valtown/codemirror-json-schema';
+import {yamlSchemaHover, yamlSchemaLinter} from '@valtown/codemirror-json-schema/yaml';
 import type {JSONSchema7} from 'json-schema';
 import {useEffect, useRef, type JSX} from 'react';
 
 import {externalValueChange} from './editor-utils.js';
 import type {TemplateSourceFormat} from './types.js';
+import {yamlManifestCompletion} from './yaml-completion.js';
 
 export type SourceEditorProps = {
   value: string;
@@ -53,9 +55,17 @@ function languageExtensions(
   assistEnabled: boolean,
 ): Extension {
   if (!assistEnabled) return format === 'yaml' ? yaml() : json();
-  return format === 'yaml'
-    ? yamlSchema(schema as unknown as JSONSchema7)
-    : jsonSchema(schema as unknown as JSONSchema7);
+  if (format !== 'yaml') return jsonSchema(schema as unknown as JSONSchema7);
+  // The bundled yamlSchema() registers the library's own root-only YAML
+  // completion, which would duplicate the nested source below, so the
+  // linter, hover, and schema state are composed by hand instead.
+  return [
+    yaml(),
+    linter(yamlSchemaLinter(), {needsRefresh: handleRefresh}),
+    yamlLanguage.data.of({autocomplete: yamlManifestCompletion(schema)}),
+    hoverTooltip(yamlSchemaHover()),
+    stateExtensions(schema as unknown as JSONSchema7),
+  ];
 }
 
 const editorTheme = EditorView.theme({
@@ -122,6 +132,7 @@ export function SourceEditor({
         doc: value,
         extensions: [
           lineNumbers(),
+          lintGutter(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
           history(),
