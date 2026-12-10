@@ -6028,13 +6028,18 @@ claim.</p>
 <p>A PDF release is blocked until every item has passing evidence in the release
 PR. The required <code>security</code> and <code>pdfium-wasm</code> jobs must both be green; a red job
 blocks the feature.</p>
-<p><strong>Decision at 2026-12-10 (<code>d797b24</code>): NO-GO for production enablement.</strong> Items
-1, 2, 5, 6, 7, and 8 are shipped with passing evidence; item 3 (caps) and item 4
-(active content) are engine-closed with named gaps for non-single-Flate codecs,
-generic object-count/depth accounting, XFA-only documents, and browser-level
-side-effect evidence. Blockers R1–R6, their compensating controls, and the GO
-conditions are in <code>reports/pdf-release-gate.md</code>. The flags stay false by
-default, so this is a configuration decision, not a merge blocker.</p>
+<p><strong>Decision at 2026-12-10 (<code>3ab06f3</code>, revised): NO-GO for production
+enablement.</strong> Items 1, 2, 4, 6, 7, and 8 are shipped with passing evidence.
+Item 4 (active content) is closed by the Chromium/WebKit probe including
+XFA-only and committed side-effect observer controls. R1 is closed with
+4 B/pixel image-bitmap charging and a real image memory probe. R2&#39;s
+preflight-only scope and R6&#39;s prebuilt-engine exception were accepted by
+Pascal (CISO) for commit <code>3ab06f3</code>. R5 (physical iPad) is deferred with
+product-owner sign-off for the desktop-first release; it is not a pass and no
+iPad support is claimed. Only R4 (manual visual corpus pass) remains open.
+Blockers R1–R6, their compensating controls, and the GO conditions are in
+<code>reports/pdf-release-gate.md</code>. The flags stay false by default, so this is a
+configuration decision, not a merge blocker.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>

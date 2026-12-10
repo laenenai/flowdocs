@@ -136,6 +136,7 @@ jobs:
         with:
           cache: true
       - run: npm ci
+      - run: npm run build -w flowdoc-canonical
       - run: npm run build -w @lexical-collab/server
       - run: mise run ci:parity
 
