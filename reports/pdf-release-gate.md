@@ -114,3 +114,16 @@ Accepted means the default-off capability may merge and ship; it does not
 authorize enabling PDF in any environment. The isolated E2E stack still opts in
 explicitly (`PDF_FEATURE_ENABLED=true`, `BFF_PDF_ENABLED=true`) because that is
 the only place the shipped path is exercised end to end.
+
+## Package extraction (2026-12-10)
+
+The PDF viewer, provider, PDFium adapter, and worker now live in the
+`flowdoc-pdf` workspace package (`packages/pdf-viewer`). FlowDoc keeps the
+Lexical block, extension, asset hooks, comments integration, and HTTP
+annotation adapter, and re-exports the same PDF surface from
+`flowdoc-pdf/core` and `flowdoc-pdf/pdfium`.
+
+This is a package-boundary change only: PDF behavior, the R2/R6 acceptance,
+and the R3 active-content proof are unchanged. **R4 remains open** (the manual
+visual corpus pass is not signed) and **R5 remains deferred** (no iPad release
+or support claim).

@@ -1,7 +1,8 @@
 # PDF viewer package extraction — design
 
 **Date:** 2026-12-10
-**Status:** proposed; awaiting approval
+**Status:** approved; implementation plan at
+`docs/superpowers/plans/2026-12-10-pdf-package-extraction.md`.
 **Scope:** monorepo package extraction only. No new repository, no new PDF
 features, no production-gate change.
 
