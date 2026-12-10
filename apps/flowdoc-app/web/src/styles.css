@@ -1795,6 +1795,71 @@ h3.flowdoc-section-heading {
   font-weight: 550;
 }
 
+/* Inline section title: the wrapper owns the heading id so the section's
+   aria-labelledby survives the heading/input swap. */
+.flowdoc-section-title {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.section-title-edit {
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.section-title-edit:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.section-title-edit:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.section-title-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.flowdoc-section-title-input {
+  min-width: 220px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.flowdoc-section-title-input:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-soft);
+}
+
+.section-title-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .flowdoc-section-actions {
   display: flex;
   flex: none;

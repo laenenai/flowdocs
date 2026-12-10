@@ -5,7 +5,7 @@ import {pool,retentionPool} from '../db-pool.js';
 import {HttpError} from '../types.js';
 import {toTreeClaims,isReservedTreeOwner} from './claims.js';
 import {invalidateTreeAfterCommit} from './connection-invalidator.js';
-import {loadTreeEventHead} from './tree-db.js';
+import {loadTreeRoomEventHead} from './tree-db.js';
 import {appendSecurityLedgerEntry,privacyHmac,verifiedTombstoneLedgerHead} from './activity-store.js';
 
 export type ErasureResourceKind = 'tree-content' | 'comment' | 'asset' | 'export' | 'support-bundle';
@@ -155,7 +155,10 @@ export async function approveErasure(input: {
     await client.query('SELECT tree_privacy_approve_erasure($1,$2,$3,$4,$5)',
       [input.erasureId,input.administrator.id,input.expectedRequestHash,row.locator_hash,receiptHash]);
     await client.query('COMMIT');
-    if (treeId !== null) await invalidateTreeAfterCommit(treeId,await loadTreeEventHead([treeId]));
+    // The erasure approval writes no tree event, so the room-fence head is the
+    // correct invalidation hint. The full SSE head may lead it after a
+    // label-only title edit, and invalidateTree rejects a hint it cannot verify.
+    if (treeId !== null) await invalidateTreeAfterCommit(treeId,await loadTreeRoomEventHead([treeId]));
     return {receiptHash};
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

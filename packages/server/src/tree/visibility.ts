@@ -1,6 +1,7 @@
 import {resolveExactTemplateNodeCapabilities} from '../templates/exact-acl.js';
 import type {TreeTemplateManifest} from '../templates/tree-manifest.js';
 import {getTreeAuthoringHint, type TreePolicyNode} from '../templates/tree-policy.js';
+import {isReservedTreeOwner} from './claims.js';
 import {
   expandCapabilities,
   TREE_CAPABILITIES,
@@ -63,6 +64,50 @@ export function resolveNodeCapabilities(input: {
     }
   }
   return effective;
+}
+
+/**
+ * Effective literal capabilities for one node from already-loaded rows,
+ * including ancestor bounds. This is the single row-based walk used by both
+ * review and authoring authority.
+ */
+export function resolveNodeCapabilitiesForRows(
+  rows: readonly TreeNodeRow[],
+  nodeId: string,
+  claims: TreeClaims,
+): Set<TreeCapability> {
+  // Exact ACL resolution only reads canonical claims. The claim is passed
+  // through unchanged: a non-canonical claim such as `{role: 'owner'}` is not
+  // the reserved owner and resolves to no capabilities.
+  const exactClaims = claims as CanonicalProjectionClaims;
+  if (isReservedTreeOwner(exactClaims)) {
+    return new Set(ALL_CAPABILITIES);
+  }
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const path: TreeNodeRow[] = [];
+  let current = byId.get(nodeId);
+  const seen = new Set<string>();
+  while (current !== undefined) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    path.unshift(current);
+    current =
+      current.parentId === null ? undefined : byId.get(current.parentId);
+  }
+  let parentCapabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
+  let capabilities: ReadonlySet<TreeCapability> = ALL_CAPABILITIES;
+  for (let index = 0; index < path.length; index += 1) {
+    const row = path[index]!;
+    capabilities = resolveExactTemplateNodeCapabilities({
+      claims: exactClaims,
+      nodeId: row.id,
+      nodeAcl: row.acl,
+      parentCapabilities,
+      ancestorPredicate: index < path.length - 1,
+    });
+    parentCapabilities = capabilities;
+  }
+  return new Set(capabilities);
 }
 
 function sortRows(rows: readonly TreeNodeRow[]): TreeNodeRow[] {

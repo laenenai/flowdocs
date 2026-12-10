@@ -2599,6 +2599,79 @@
         }
       }
     },
+    "/api/documents/{id}/section-title": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "name": "If-Match",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^\\\"?tree-[0-9]+\\\"?$"
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "Trees"
+        ],
+        "summary": "Edit a section title with content-write access",
+        "description": "Requires write on the section content document. The path id is the section content document ID; the route resolves the owning node, rechecks edit authority under the tree row lock, and returns the updated label with the new treeVersion. Structural tree operations remain owner-only.",
+        "operationId": "renameSectionTitle",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated section label and new treeVersion."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "TreeVersionConflict when the tree version or the section attachment changed since it was read"
+          },
+          "422": {
+            "description": "Empty, control-character, or over-256-byte labels and unknown request fields are rejected"
+          },
+          "428": {
+            "description": "TreeVersionRequired: If-Match: \"tree-N\" is required"
+          }
+        }
+      }
+    },
     "/api/documents/{id}/tree/nodes": {
       "parameters": [
         {

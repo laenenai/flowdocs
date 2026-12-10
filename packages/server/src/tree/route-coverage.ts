@@ -191,6 +191,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('PATCH', '/api/documents/:id/tree/nodes/:nodeId', 'tree-control'),
   document('DELETE', '/api/documents/:id/tree/nodes/:nodeId', 'tree-control'),
   document('POST', '/api/documents/:id/tree/move', 'tree-control'),
+  document('PATCH', '/api/documents/:id/section-title', 'write'),
   document('GET', '/api/documents/:id/tree/history', 'owner'),
   document('GET', '/api/documents/:id/tree/versions/:version', 'owner'),
   document('POST', '/api/documents/:id/tree/restore', 'owner'),

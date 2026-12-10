@@ -587,6 +587,26 @@ describe('api.ts route capability audit', () => {
   });
 });
 
+describe('tree authoring route capability audit', () => {
+  it.each([
+    ['PATCH /api/documents/:id/section-title', 'write'],
+  ] as const)('%s enforces %s on the section content document', async (route, capability) => {
+    const [method, path] = route.split(' ') as [string, string];
+    const source = await readFile(
+      new URL('./tree/authoring-routes.ts', import.meta.url),
+      'utf8',
+    );
+    const start = source.indexOf(`app.${method.toLowerCase()}('${path}'`);
+    expect(start, `missing audited route ${route}`).toBeGreaterThanOrEqual(0);
+    const block = source.slice(start, source.indexOf('\n  }));', start));
+    expect(
+      block,
+      `${route} must call requireDocumentAccess(req, contentDocumentId, '${capability}')`,
+    ).toContain(`requireDocumentAccess(req, contentDocumentId, '${capability}')`);
+    expect(block).not.toContain("requireDocumentAccess(req, contentDocumentId, 'owner')");
+  });
+});
+
 describe('Hocuspocus authorization', () => {
   it('rejects a missing token', async () => {
     await expect(

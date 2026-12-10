@@ -10,6 +10,7 @@ import {
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
+  updateSectionTitle,
   type TreeSnapshot,
   type TreeNode,
 } from '../api/trees';
@@ -23,6 +24,7 @@ import { useHostCommands } from '../commands/useHostCommands';
 import { HistoryPanel } from '../components/HistoryPanel';
 import { SectionEditor } from '../components/SectionEditor';
 import { SectionPreview } from '../components/SectionPreview';
+import { SectionTitle } from '../components/SectionTitle';
 import { TreeOutline, type TreeOutlineStatus } from '../components/TreeOutline';
 import { TreeReviewPanel } from '../components/TreeReviewPanel';
 import { orderTreeNodes } from '../components/treeOrder';
@@ -120,6 +122,10 @@ export function TreePage() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [sectionsOpen, setSectionsOpen] = useState(false);
   const [contentRevisions, setContentRevisions] = useState<Record<string, number>>({});
+  // Bumped only by structural tree events. A label-only title edit refreshes
+  // the snapshot but must keep the live editors (and their Yjs providers)
+  // mounted, so it never touches this counter.
+  const [structuralRevision, setStructuralRevision] = useState(0);
   // Programmatic jumps suppress the scroll-spy briefly so smooth scrolling
   // does not flicker the highlight through every section it passes.
   const suppressSpyUntil = useRef(0);
@@ -230,7 +236,18 @@ export function TreePage() {
     };
   }, [id, refresh, refreshRequirements]);
 
-  useTreeEvents(id ?? '', () => {
+  useTreeEvents(id ?? '', (event) => {
+    // A section-title edit is a label-only rename, delivered either per-event
+    // (owners) or as a recipient invalidation. Refresh the label and
+    // requirements projection, but leave the live editors alone. Every other
+    // event may have closed the tree's content rooms, so remount by bumping
+    // the structural revision.
+    const labelOnly =
+      (event.type === 'tree.node.renamed' || event.type === 'tree.invalidated') &&
+      event.labelOnly === true;
+    if (!labelOnly) {
+      setStructuralRevision((value) => value + 1);
+    }
     void refreshAll();
   });
 
@@ -455,6 +472,31 @@ export function TreePage() {
     void runMutation(() => renameTreeNode(id, nodeId, label, snapshot.treeVersion));
   }
 
+  async function saveSectionTitle(
+    node: TreeNode,
+    label: string,
+  ): Promise<boolean> {
+    if (snapshot === null || node.contentDocumentId === null || busy) {
+      return false;
+    }
+    setBusy(true);
+    setActionError(null);
+    try {
+      await updateSectionTitle(node.contentDocumentId, label, snapshot.treeVersion);
+      await refresh();
+      await refreshRequirements();
+      return true;
+    } catch (error: unknown) {
+      setActionError(describeTreeError(error));
+      if (error instanceof ApiError && (error.status === 409 || error.status === 428)) {
+        await refreshAll();
+      }
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function handleMove(nodeId: string, parentId: string, position: number): void {
     if (snapshot === null || id === undefined) return;
     void runMutation(() => moveTreeNode(id, nodeId, parentId, position, snapshot.treeVersion));
@@ -668,7 +710,6 @@ export function TreePage() {
             const hasLockedBlocks = Object.values(blocks ?? {}).some(
               (block) => block.locked,
             );
-            const Heading = depth <= 1 ? 'h2' : 'h3';
             return (
               <section
                 key={node.id}
@@ -682,9 +723,14 @@ export function TreePage() {
               >
                 <header className="flowdoc-section-heading-row">
                   <div className="flowdoc-section-heading-copy">
-                    <Heading id={`node-${node.id}-heading`} className="flowdoc-section-heading">
-                      {node.label}
-                    </Heading>
+                    <SectionTitle
+                      level={depth <= 1 ? 2 : 3}
+                      headingId={`node-${node.id}-heading`}
+                      label={node.label}
+                      canEdit={canEdit && node.contentDocumentId !== null}
+                      busy={busy}
+                      onSave={(label) => saveSectionTitle(node, label)}
+                    />
                     <span className="flowdoc-section-type">
                       {node.sectionTypeKey ?? 'section'}
                     </span>
@@ -713,10 +759,12 @@ export function TreePage() {
                   </p>
                 ) : isLive && collaborationUnavailable ? null : isLive && config !== null ? (
                   <SectionEditor
-                    // A structural mutation closes the tree's content rooms, so
-                    // keying by version remounts the editor to rejoin the
-                    // current generation. The shared page token is unchanged.
-                    key={`${node.contentDocumentId}:${snapshot.treeVersion}:${contentRevisions[node.contentDocumentId] ?? 0}`}
+                    // Structural events (add/move/remove/owner rename) close
+                    // the tree's content rooms, so the structural revision
+                    // remounts the editor to rejoin the current generation.
+                    // Label-only title edits deliberately leave it untouched.
+                    // The shared page token is unchanged.
+                    key={`${node.contentDocumentId}:${structuralRevision}:${contentRevisions[node.contentDocumentId] ?? 0}`}
                     documentId={snapshot.documentId}
                     contentDocumentId={node.contentDocumentId}
                     readOnly={!canEdit || requirements === null}
@@ -735,7 +783,7 @@ export function TreePage() {
                   </div>
                 ) : (
                   <SectionPreview
-                    key={`${node.contentDocumentId}:${snapshot.treeVersion}`}
+                    key={`${node.contentDocumentId}:${structuralRevision}`}
                     contentDocumentId={node.contentDocumentId}
                     revision={contentRevisions[node.contentDocumentId] ?? 0}
                   />

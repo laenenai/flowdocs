@@ -13,6 +13,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TreePage } from './TreePage';
+import { ApiError } from '../api/client';
 import {
   getTreeRequirements,
   type TreeRequirements,
@@ -24,6 +25,7 @@ import {
   moveTreeNode,
   removeTreeNode,
   renameTreeNode,
+  updateSectionTitle,
   type TreeAuthoringHint,
   type TreeNode,
   type TreeSnapshot,
@@ -139,7 +141,9 @@ vi.mock('../commands/useHostCommands', () => ({
 
 const eventsCapture = vi.hoisted(() => ({
   documentId: '',
-  onEvent: null as ((event: { type: string }) => void) | null,
+  onEvent: null as
+    | ((event: { type: string; labelOnly?: boolean }) => void)
+    | null,
 }));
 
 const contentEventsCapture = vi.hoisted(() => ({
@@ -201,6 +205,7 @@ vi.mock('../api/trees', async (importOriginal) => {
     renameTreeNode: vi.fn(),
     moveTreeNode: vi.fn(),
     removeTreeNode: vi.fn(),
+    updateSectionTitle: vi.fn(),
   };
 });
 
@@ -226,7 +231,10 @@ vi.mock('../api/history', async (importOriginal) => {
 });
 
 vi.mock('../hooks/useTreeEvents', () => ({
-  useTreeEvents: (documentId: string, onEvent: (event: { type: string }) => void) => {
+  useTreeEvents: (
+    documentId: string,
+    onEvent: (event: { type: string; labelOnly?: boolean }) => void,
+  ) => {
     eventsCapture.documentId = documentId;
     eventsCapture.onEvent = onEvent;
     return { status: 'open' as const };
@@ -313,6 +321,7 @@ const addTreeNodeMock = vi.mocked(addTreeNode);
 const renameTreeNodeMock = vi.mocked(renameTreeNode);
 const moveTreeNodeMock = vi.mocked(moveTreeNode);
 const removeTreeNodeMock = vi.mocked(removeTreeNode);
+const updateSectionTitleMock = vi.mocked(updateSectionTitle);
 const getTreeRequirementsMock = vi.mocked(getTreeRequirements);
 const listContentHistoryMock = vi.mocked(listContentHistory);
 const getContentVersionMock = vi.mocked(getContentVersion);
@@ -339,6 +348,7 @@ const emptyRequirements: TreeRequirements = {
 const TREE_ID = '2db7472e-f902-41de-b547-ea52df68cb7d';
 const NODE_A = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const NODE_B = 'b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e';
+const NODE_C = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f';
 const CONTENT_A = '11111111-1111-4111-8111-111111111111';
 const CONTENT_B = '22222222-2222-4222-8222-222222222222';
 
@@ -464,6 +474,21 @@ function sectionElement(nodeId: string): HTMLElement {
   return element;
 }
 
+function introTitleInput(): HTMLInputElement {
+  return within(sectionElement(NODE_A)).getByLabelText(
+    'Section title',
+  ) as HTMLInputElement;
+}
+
+function openIntroTitle(): HTMLInputElement {
+  fireEvent.click(
+    within(sectionElement(NODE_A)).getByRole('button', {
+      name: 'Edit title Intro',
+    }),
+  );
+  return introTitleInput();
+}
+
 beforeEach(() => {
   editorCapture.mounts = [];
   editorCapture.unmounts = [];
@@ -478,8 +503,13 @@ beforeEach(() => {
   renameTreeNodeMock.mockReset();
   moveTreeNodeMock.mockReset();
   removeTreeNodeMock.mockReset();
+  updateSectionTitleMock.mockReset();
   getTreeRequirementsMock.mockReset();
   getTreeMock.mockResolvedValue(snapshot);
+  updateSectionTitleMock.mockResolvedValue({
+    treeVersion: 8,
+    node: snapshot.nodes[1]!,
+  });
   getTreeRequirementsMock.mockResolvedValue(emptyRequirements);
   listContentHistoryMock.mockReset();
   getContentVersionMock.mockReset();
@@ -1273,22 +1303,244 @@ describe('TreePage', () => {
     expect(screen.getByText(/scroll to a section/i)).toBeTruthy();
   });
 
-  it('remounts the section editor when a structural mutation bumps the tree version', async () => {
+  it('saves an inline title and shows the refreshed label', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+
+    const updated: TreeSnapshot = {
+      ...snapshot,
+      treeVersion: 8,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A ? { ...entry, label: 'Overview' } : entry,
+      ),
+    };
+    updateSectionTitleMock.mockResolvedValueOnce({
+      treeVersion: 8,
+      node: updated.nodes.find((entry) => entry.id === NODE_A)!,
+    });
+    getTreeMock.mockResolvedValueOnce(updated);
+
+    const input = openIntroTitle();
+    fireEvent.change(input, { target: { value: '  Overview  ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() =>
+      expect(updateSectionTitleMock).toHaveBeenCalledWith(
+        CONTENT_A,
+        'Overview',
+        7,
+      ),
+    );
+    expect(
+      await within(sectionElement(NODE_A)).findByRole('heading', {
+        level: 2,
+        name: 'Overview',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('does not offer an inline title to a viewer without content write', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A
+          ? {
+              ...entry,
+              capabilities: { ...entry.capabilities!, edit: false },
+            }
+          : entry,
+      ),
+    });
     renderTree();
     await screen.findByRole('button', { name: 'Select Intro' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Select Intro' }));
-    await waitFor(() =>
-      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1),
-    );
+    expect(
+      within(sectionElement(NODE_A)).queryByRole('button', {
+        name: 'Edit title Intro',
+      }),
+    ).toBeNull();
+  });
 
-    getTreeMock.mockResolvedValueOnce({ ...snapshot, treeVersion: 8 });
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for Intro' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Rename Intro' }));
-    fireEvent.change(screen.getByLabelText('New name for Intro'), {
-      target: { value: 'Overview' },
+  it('keeps the bare root title owner-only', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Launch plan' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Edit title Launch plan' }),
+    ).toBeNull();
+  });
+
+  it('keeps a content-less non-root container title owner-only', async () => {
+    getTreeMock.mockResolvedValue({
+      ...snapshot,
+      nodes: [
+        ...snapshot.nodes,
+        node({
+          id: NODE_C,
+          parentId: TREE_ID,
+          position: 2,
+          label: 'Hosted',
+          contentDocumentId: null,
+          capabilities: {
+            read: true,
+            comment: true,
+            edit: true,
+            review: true,
+            manage_tree: true,
+          },
+        }),
+      ],
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save name for Intro' }));
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Hosted' });
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Hosted' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'Edit title Hosted' }),
+    ).toBeNull();
+    expect(
+      within(sectionElement(NODE_C)).getByText(
+        /content is hosted outside the document editor/i,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('rejects an empty inline title without calling the API', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    const input = openIntroTitle();
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(within(sectionElement(NODE_A)).getByRole('alert').textContent).toBe(
+      'Title cannot be empty',
+    );
+    expect(introTitleInput()).toBeTruthy();
+    expect(updateSectionTitleMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the conflict message and refreshes the tree when a title save is stale', async () => {
+    updateSectionTitleMock.mockRejectedValueOnce(
+      new ApiError(409, { error: 'version mismatch' }),
+    );
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+
+    const input = openIntroTitle();
+    fireEvent.change(input, { target: { value: 'Overview' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(await screen.findByText(/The tree changed in another tab/)).toBeTruthy();
+    await waitFor(() => expect(getTreeMock).toHaveBeenCalledTimes(2));
+    expect(introTitleInput()).toBeTruthy();
+  });
+
+  it('refreshes a label-only rename without remounting live editors', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    const mountsBefore = editorCapture.mounts.length;
+
+    const updated: TreeSnapshot = {
+      ...snapshot,
+      treeVersion: 8,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A ? { ...entry, label: 'Overview' } : entry,
+      ),
+    };
+    getTreeMock.mockResolvedValueOnce(updated);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.node.renamed', labelOnly: true });
+    });
+
+    expect(
+      await within(sectionElement(NODE_A)).findByRole('heading', {
+        level: 2,
+        name: 'Overview',
+      }),
+    ).toBeTruthy();
+    expect(getTreeMock).toHaveBeenCalledTimes(2);
+    expect(editorCapture.mounts).toHaveLength(mountsBefore);
+    expect(editorCapture.unmounts).toEqual([]);
+  });
+
+  it('remounts live editors on a non-label-only rename event', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.node.renamed' });
+    });
+
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
+    );
+  });
+
+  it('remounts live editors on a structural tree event', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.node.moved' });
+    });
+
+    await waitFor(() =>
+      expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
+    );
+  });
+
+  it('refreshes a label-only invalidation without remounting live editors', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    const mountsBefore = editorCapture.mounts.length;
+
+    const updated: TreeSnapshot = {
+      ...snapshot,
+      treeVersion: 8,
+      nodes: snapshot.nodes.map((entry) =>
+        entry.id === NODE_A ? { ...entry, label: 'Overview' } : entry,
+      ),
+    };
+    getTreeMock.mockResolvedValueOnce(updated);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.invalidated', labelOnly: true });
+    });
+
+    expect(
+      await within(sectionElement(NODE_A)).findByRole('heading', {
+        level: 2,
+        name: 'Overview',
+      }),
+    ).toBeTruthy();
+    expect(getTreeMock).toHaveBeenCalledTimes(2);
+    expect(editorCapture.mounts).toHaveLength(mountsBefore);
+    expect(editorCapture.unmounts).toEqual([]);
+  });
+
+  it('remounts live editors on a structural invalidation', async () => {
+    renderTree();
+    await screen.findByRole('button', { name: 'Select Intro' });
+    await waitFor(() => expect(screen.getAllByTestId('section-editor')).toHaveLength(2));
+    expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(1);
+
+    await act(async () => {
+      eventsCapture.onEvent?.({ type: 'tree.invalidated' });
+    });
 
     await waitFor(() =>
       expect(editorCapture.mounts.filter((id) => id === CONTENT_A)).toHaveLength(2),
