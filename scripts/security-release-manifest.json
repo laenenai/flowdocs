@@ -2,18 +2,18 @@
   "intentionalChanges": [
     {
       "file": "package.json",
-      "sha256": "04693e853390e5dee875cfb3ab18b11ea4e171454f20175facec0ef2977aa881",
-      "reason": "Integration merge of the PDF workstreams: the root manifest adds the comments SSE smoke script and the PDF/security script entries (including pdf:build/pdf:test/pdf:bench via mise), with no dependency additions. Reviewed as part of the feat/pdf-integration merge."
+      "sha256": "199ab724df47a66b2d90519fa1ddfca3dd89f45c4be5d9f1b0ca8670e93125e8",
+      "reason": "Merge of github/main (canonical block format): adds the flowdoc-canonical prebuild and pretypecheck script entries. No new third-party dependency at the root; the PDF script entries from the feature branch are unchanged."
     },
     {
       "file": "packages/server/package.json",
-      "sha256": "bf4c659c4fb93b0938ab4bb7f5249905e129ad5c1467b451fafa001925675482",
-      "reason": "Server PDF asset support (Plan 2 Task 1) plus parse isolation (Plan 5 Task 1): pdf-lib is the only added dependency, for upload-time page count and page-1 MediaBox/CropBox parsing; the build script now also copies pdf-parse-core.mjs into dist so the parse worker loads in production. No other dependency or manifest change."
+      "sha256": "54d0007f2eb133f993a0ece6b12979ef3f858d3f406ccda72945d6bc8be685d7",
+      "reason": "Merge of github/main plus PDF parse isolation: main adds the @lexical/code-core and flowdoc-canonical dependencies; the PDF work adds pdf-lib and copies pdf-parse-core.mjs into dist so the parse worker loads in production. All reviewed."
     },
     {
       "file": "package-lock.json",
-      "sha256": "2299364fa3098d598c171a769f29941a09c0707167d842177683f50af226b04f",
-      "reason": "Lockfile regenerated on the integrated branch: adds the pdfium-wasm workspace link, pdf-lib@1.17.1 plus its existing transitive pako@1.0.11, and nested tslib. Task 5 declares the already-reviewed pako@1.0.11 as a direct, exact dependency for chunked bounded PDF Flate preflight. No new package version or unrelated upgrade is introduced; MIT AND Zlib remain allowlisted."
+      "sha256": "ff1d6bc3bb6b6b821b9702248109360a68bb5b85e5fb4ebff5aa649f7025678d",
+      "reason": "Merge of github/main regenerated the lockfile for the canonical/template-authoring workspace packages; the PDF additions (pdfium-wasm workspace link, pdf-lib, pako@1.0.11 MIT AND Zlib, nested tslib) are unchanged. No unrelated upgrades."
     },
     {
       "file": "packages/react/package.json",
