@@ -30,6 +30,21 @@ function composedFilterChain(firstDepth, secondDepth) {
   return pdfWithStream(`/Filter 2 0 R`, data, objects.join(''));
 }
 
+function predictorReferenceDepth(firstDepth, secondDepth) {
+  const data = deflateSync(Buffer.from('q Q\n'));
+  const objects = [];
+  let objectNumber = 2;
+  for (let index = 0; index < firstDepth; index++) {
+    objects.push(`${objectNumber} 0 obj ${index + 1 === firstDepth ? `<< /Predictor ${objectNumber + 1} 0 R >>` : `${objectNumber + 1} 0 R`} endobj\n`);
+    objectNumber++;
+  }
+  for (let index = 0; index < secondDepth; index++) {
+    objects.push(`${objectNumber} 0 obj ${index + 1 === secondDepth ? '1' : `${objectNumber + 1} 0 R`} endobj\n`);
+    objectNumber++;
+  }
+  return pdfWithStream('/Filter /FlateDecode /DecodeParms 2 0 R', data, objects.join(''));
+}
+
 function indirectXrefSectionAtCap() {
   const prefix = `%PDF-1.7\n${'xref\n0 0\ntrailer\n<< >>\n'.repeat(MAX_XREF_SECTIONS)}`;
   return Buffer.concat([
@@ -68,6 +83,13 @@ describe('composed preflight budgets', () => {
   test('shares reference depth from the filter chain into its array element', () => {
     expect(() => checkDecodedStreamLimits(composedFilterChain(32, 32))).not.toThrow();
     expect(() => checkDecodedStreamLimits(composedFilterChain(64, 64))).toThrow(
+      expect.objectContaining({code: 'ResourceLimitExceeded'}),
+    );
+  });
+
+  test('shares one depth context through DecodeParms and Predictor values', () => {
+    expect(() => checkDecodedStreamLimits(predictorReferenceDepth(32, 32))).not.toThrow();
+    expect(() => checkDecodedStreamLimits(predictorReferenceDepth(64, 64))).toThrow(
       expect.objectContaining({code: 'ResourceLimitExceeded'}),
     );
   });

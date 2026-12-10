@@ -28,6 +28,28 @@ describe('inline image discovery', () => {
     expect(() => checkDecodedStreamLimits(fixture('inline-valid.pdf'))).not.toThrow();
   });
 
+  test.each(['inline-decode.pdf', 'inline-space-ei.pdf', 'inline-filtered-fake-ei.pdf'])(
+    'accepts valid inline Decode, whitespace EI, and fake-EI candidates: %s',
+    (name) => {
+      expect(() => checkDecodedStreamLimits(fixture(name))).not.toThrow();
+    },
+  );
+
+  test.each([0, 9, 12, 32])('accepts ordinary whitespace %i before EI for unfiltered data', (whitespace) => {
+    const content = Buffer.concat([
+      Buffer.from('q BI /W 2 /H 2 /CS /G /BPC 8 ID\n', 'latin1'),
+      Buffer.from([0, 64, 128, 255, whitespace]),
+      Buffer.from('EI Q\n', 'latin1'),
+    ]);
+    expect(() => checkDecodedStreamLimits(contentPdf(content))).not.toThrow();
+  });
+
+  test('reconstructs predictors before finding a nested inline bomb', () => {
+    expect(() => checkDecodedStreamLimits(fixture('inline-predictor-bomb.pdf'))).toThrow(
+      expect.objectContaining({code: 'ResourceLimitExceeded'}),
+    );
+  });
+
   test('rejects inline DCT even with a valid JPEG SOF', () => {
     expect(() => checkDecodedStreamLimits(fixture('inline-dct.pdf'))).toThrow(
       expect.objectContaining({code: 'UnsupportedStreamFilter'}),

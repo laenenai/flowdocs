@@ -284,7 +284,9 @@ Conventional object streams and xref streams use the same bounded codec pipeline
 Every `/ObjStm` adds its resolved `/N` to the 200,000-object inventory before the
 cap check, and its `/First` header must contain exactly `2N` non-negative integer
 operands. `/DecodeParms` scalar/array forms resolve through the same guard;
-LZW `/EarlyChange` must be 0 or 1. Inventory is one
+LZW `/EarlyChange` must be 0 or 1. One visited set and depth counter is shared
+through each stream's filter, parms dictionary, parameter values, image metadata,
+DeviceN/ICCBased color spaces, and ObjStm operands. Inventory is one
 left-to-right pass with no raw-candidate/suffix re-scan. True forward `/Length`
 uses one provisional `endstream`/`endobj` boundary and validates it after the
 forward scalar is inventoried. Every indirect `/Length`, including one already
@@ -303,21 +305,32 @@ reference, or any `UnsupportedStreamSyntax` condition fails closed as
 their raw bytes. Filter arrays run left to right with 64 MiB output at every stage;
 **every intermediate and final stage output** is added to the 256 MiB cumulative
 document budget before the next stage. Flate (bounded pako chunks), LZW,
-RunLength, ASCIIHex, and ASCII85 are decoded in JavaScript. DCT terminates an
-XObject pipeline and is accounted from its JPEG SOF precision, height, width, and
-component count; dictionary dimensions/color/BPC must agree when present and a
+RunLength, ASCIIHex, and ASCII85 are decoded in JavaScript. Every Flate/LZW stage
+then reconstructs its declared predictor before downstream content is scanned:
+TIFF 2 and PNG 10–15 (None/Sub/Up/Average/Paeth/optimum-per-row), with resolved
+`/Colors`, `/BitsPerComponent` (1/2/4/8/16), and `/Columns`. Exact row sizes are
+computed before allocation; partial rows, invalid filters, and unknown predictors
+fail closed, and both the transformed and reconstructed outputs are cumulatively
+charged. DCT terminates an XObject pipeline and is accounted from JPEG SOF0/1/2/3,
+SOF5/6/7, SOF9/10/11, or SOF13/14/15 precision, height, width, and component
+count; dictionary dimensions/color/BPC must agree when present and a
 missing/malformed SOF fails closed. JPX, JBIG2, and CCITT are unsupported in v1
 and return typed `UnsupportedStreamFilter`; dimensions are never guessed.
 Dictionary-accounted images charge `height × ceil(width × bitsPerComponent ×
 components / 8)`, including DeviceN's nested component-name count. Image pixels
 are capped at 64M, and width/height/BPC must be positive safe integers.
 
-Every decoded non-image stream is scanned conservatively for `BI ... ID ... EI`
-inline images using PDF tokens (literal and hex strings do not create operators).
-Attribute abbreviations, bounded EOL+EI+delimiter discovery, dimensions, filters,
-and decode parameters share the same accounting. Inline Flate/LZW/RunLength/raw
-images are accounted; all inline image codecs, including DCT, are rejected in v1.
-A recognized `ID` without a well-formed `EI` fails closed. `/Crypt`, unknown
+Every decoded and predictor-reconstructed non-image stream is scanned
+conservatively for `BI ... ID ... EI` inline images using PDF tokens (literal and
+hex strings do not create operators). Attribute abbreviations distinguish `/D`
+(`/Decode`) from `/DP` (`/DecodeParms`); dimensions, filters, and decode parameters
+share the same accounting. EI accepts ordinary PDF whitespace around the marker.
+Unfiltered images compute their exact row-padded data length and require EI there.
+Filtered images test at most 64 whitespace-delimited candidates and accept only
+one whose bounded decode has exactly the expected length; otherwise the stream
+fails closed. Inline Flate/LZW/RunLength/raw images are accounted; all inline image
+codecs, including DCT, are rejected in v1. A recognized `ID` without a well-formed
+`EI` fails closed. `/Crypt`, unknown
 filters, invalid dimensions, and codecs after an image codec also fail closed.
 The R2 scope is the object inventory including object streams, plus the
 reference-depth budget for preflight resolution paths; PDFium's internal
@@ -365,8 +378,16 @@ image opens and non-white pixels render. ObjStm `/N` overflow and header-pair
 mismatches reject; the valid N=1 object stream opens. Five two-stage streams
 prove intermediate outputs count toward 256 MiB even when finals are tiny.
 `DecodeParms` direct/indirect/scalar/array EarlyChange-0 vectors and an actual
-valid EarlyChange-0 document pass; 64+64 composed reference chains and indirect
-`/Type /XRef` sections reject. `/Crypt` fails closed. The approved real corpus
+valid EarlyChange-0 document pass. TIFF and every PNG filter family have
+independent reconstruction vectors, including packed samples and malformed rows.
+A two-row PNG-Up Form bomb reconstructs to an inline Flate bomb and rejects before
+PDFium; LZW-predicted ObjStm bytes also validate after reconstruction. A 64-link
+DecodeParms chain composed with a 64-link Predictor chain rejects while 32+32 is
+accepted; composed filter chains and indirect `/Type /XRef` sections are covered.
+Valid inline `/D`, ordinary-whitespace EI (NUL/tab/FF/space/newline), and filtered
+data containing a fake EI open after exact-size selection. All baseline,
+progressive, arithmetic, lossless, differential, and SOF15 headers pass SOF
+accounting units. `/Crypt` fails closed. The approved real corpus
 uses only FlateDecode and DCTDecode and still opens and renders. Chromium and
 WebKit probes drive the
 production worker renderer through the huge page and indirect bomb: resource
@@ -627,10 +648,10 @@ value needs security review and an updated corpus run.
 | Server metadata parse | 10 s cooperative deadline (`PDF_PARSE_BUDGET_MS`) | `processPdf` in `packages/server/src/assets.ts` | Existing; cooperative — cannot preempt the synchronous parse; release blocker, §8 |
 | Page side | 14,400 pt (200 in) | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
 | Page area | 25,000,000 pt² | Rust `enforce_page_limits`, called by page info and render | Implemented for displayed/MediaBox/CropBox; exact-boundary gate open |
-| Decoded stream | 64 MiB per stream/inline image | object-aware facade preflight in `js/resource-limits.mjs` and bounded codecs in `js/decoders.mjs` | Implemented for raw, Flate, LZW/EarlyChange, RunLength, ASCIIHex, ASCII85, and supported pipelines; XObject DCT accounted from self-describing SOF with dictionary agreement checks; JPX/JBIG2/CCITT and all inline codecs rejected |
+| Decoded stream | 64 MiB per stream/inline image | object-aware facade preflight in `js/resource-limits.mjs` and bounded codecs in `js/decoders.mjs` | Implemented for raw, Flate, LZW/EarlyChange, RunLength, ASCIIHex, ASCII85, and supported pipelines; TIFF 2 and PNG 10–15 predictors reconstructed with exact row/cap checks; XObject DCT accounted from SOF0/1/2/3/5/6/7/9/10/11/13/14/15; JPX/JBIG2/CCITT and all inline codecs rejected |
 | Decoded document | 256 MiB total | object-aware facade preflight | Every intermediate and final decode-stage output plus inline/DCT image charges count cumulatively |
 | Objects | 200,000 per document including ObjStm members | single-pass inventory plus validated `/ObjStm /N` and `/First` pair accounting | Enforced before PDFium; exactly 200,000 accepted and 200,001 rejected |
-| Object references | 64 indirect links per composed preflight path | iterative `/Length`/`/Filter`/`/DecodeParms` resolver | Enforced into filter-array members and parms; LZW EarlyChange 0/1 supported |
+| Object references | 64 indirect links per composed preflight path | one iterative visited-set/depth context per stream | Shared through filter arrays, DecodeParms dictionary/value chains, EarlyChange, predictor fields, image/DeviceN/ICCBased metadata, and ObjStm operands; 32+32 accepted, 64+64 rejected |
 | Xref sections | 4096 | single-pass conventional inventory plus guarded indirect `/Type /XRef` resolution | Enforced before PDFium |
 | Object nesting | 64 | recursive array/dictionary nesting guard in preflight | Preflight implemented and stack-normalized |
 | Image pixels | 64M pixels; decoded image still subject to 64 MiB | DCT SOF or row-padded dictionary accounting | Positive integral dimensions/BPC; DeviceGray/RGB/CMYK, ICCBased-N, nested DeviceN names, and image masks; inline raw/decoded images included |
@@ -851,7 +872,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 49 committed synthetic fixtures and their hash/provenance record:
+Generate the 53 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -896,6 +917,8 @@ license, byte counts, and SHA-256 values are in
 | `multiple-filter.pdf` | Two valid stacked Flate filters are decoded under both stream budgets, then open and render. |
 | `inline-bomb-{flate,lzw,runlength}.pdf` | Decoded content `BI/ID/EI` image data hits the same 64 MiB cap before PDFium. |
 | `inline-valid.pdf` | Raw 2×2 DeviceGray inline image opens and renders non-white pixels. `inline-dct.pdf` and `inline-missing-ei.pdf` reject typed before engine open; literal/hex-string false positives and BI-without-ID controls pass preflight. |
+| `inline-decode.pdf`, `inline-space-ei.pdf`, `inline-filtered-fake-ei.pdf` | Valid `/D` with separate `/DP`, space-delimited EI, and a RunLength literal containing fake EI all open. NUL/tab/FF/space/newline EI boundaries have direct preflight tests. |
+| `inline-predictor-bomb.pdf` | Two PNG-Up rows reconstruct a Form/content stream containing an inline Flate bomb; typed resource rejection precedes PDFium. Direct units cover TIFF 2, PNG 10–15, malformed rows, packed samples, and LZW-predicted ObjStm reconstruction. |
 | `object-stream-bomb.pdf` | Declared `/N` charges 200,000 members in addition to outer objects and rejects before pair validation or engine open. `object-stream.pdf` has exactly one header pair and opens. Pair mismatches reject in direct tests. |
 | `jpx-unsupported.pdf`, `jbig2-unsupported.pdf`, `ccitt-unsupported.pdf` | Typed `UnsupportedStreamFilter` before PDFium; no guessed dimensions. |
 | `dct-mismatch.pdf` | Valid JPEG SOF disagrees with dictionary Width and fails closed; the approved corpus's valid DCT images still open/render. |
@@ -913,8 +936,8 @@ filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
 spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 49 committed PDFs plus
-provenance under the recorded Node/zlib runtime and byte-compares every one of the 49 PDFs and records.
+a browser case. A separate determinism test regenerates all 53 committed PDFs plus
+provenance under the recorded Node/zlib runtime and byte-compares every one of the 53 PDFs and records.
 The 15 MiB worst case is synthesized in memory by the active-content test; the
 separate `--include-worst-case` generator option can materialize identical bytes
 on demand but is gitignored and deliberately excluded from the provenance list.
@@ -970,7 +993,7 @@ it downloads and verifies four exact-commit recipe files. Typecheck, docs checks
 | OFL-1.1 font license not yet in the allowlist | Open if a Noto pack ships, gate item 5 | Add the license and notice in Plan 1d Task 4; do not ship fonts without it, or record the system-font decision. |
 | ~~PDF audit/metrics implementation (Plan 5) and the exact audit table~~ | **Closed 2026-12-10** | Migration `0014_pdf_audit_events`, atomic mutation audit, best-effort read audit, bounded counters, and the §6 contract are implemented and tested. |
 | ~~CSP violation metric collection needs a client-to-server report path~~ | **Closed 2026-12-10** | Both CSPs emit `report-uri /api/csp-report`; the Go BFF forwards credential-free and Node counts bounded directive/disposition labels without recording URLs. |
-| Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | Every accepted decode stage is output-bounded and cumulatively charged; DCT uses JPEG SOF metadata, all decoded non-image streams are searched for inline images, ObjStm members count toward object inventory, and composed resolution paths share depth. `/Crypt`, unknown filters, unresolved metadata, and malformed inline/object-stream syntax fail closed. No supported-codec accounting bypass is known. This does not claim a PDFium memory sandbox escape is impossible. |
+| Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | Every accepted decode stage and TIFF 2/PNG 10–15 reconstruction is output-bounded and cumulatively charged before inline scanning. DCT accounts only the supported SOF0/1/2/3/5/6/7/9/10/11/13/14/15 markers. Inline raw data uses exact row length; filtered data gets at most 64 exact-size EI candidates with ordinary PDF whitespace. ObjStm members count toward object inventory; all filter, parms, predictor, color, and ObjStm lookups share one visited/depth context. `/Crypt`, unknown filters, unresolved metadata, and malformed inline/object-stream/predictor syntax fail closed. No supported-codec accounting bypass is known. This does not claim a PDFium memory sandbox escape is impossible. |
 | JPX/JBIG2/CCITT XObjects and all inline image codecs unsupported in v1 | Intentional compatibility restriction, not an accounting residual | Return typed `UnsupportedStreamFilter` before PDFium rather than guessing metadata. The approved corpus needs only FlateDecode and DCTDecode; enabling these codecs later requires exact self-describing accounting and a new security review. |
 | Browser-level active-content proof (SubmitForm/DOM/network sinks) and XFA-only documents | Open, release blocker R3 | Build-flag/artifact assertion plus host-realm sentinels; a real-browser probe or signed acceptance is required. |
 | **R-PDF-BUILD-INTROSPECTION** — the prebuilt PDFium WASM does not expose its compiled GN args, and artifact SHA-256 does not prove reproducibility | **Accepted evidence limitation for Task 5; not production sign-off** | CI checks the exact reviewed `8046d` recipe commit, `pdf_enable_v8=false`, `pdf_enable_xfa=false`, null V8 isolate, pinned binary hashes, and active-content behavior. Do not upgrade this to a claim of binary introspection or a reproducible-build attestation. A self-built, reproducible engine is required if that stronger guarantee becomes mandatory. |

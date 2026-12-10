@@ -267,6 +267,110 @@ export function decodeRunLengthBounded(input, cap = DEFAULT_STREAM_CAP) {
   return malformed('RunLength stream has no end marker');
 }
 
+export function applyPredictorBounded(input, parameters, cap = DEFAULT_STREAM_CAP) {
+  const {predictor, colors, columns, bitsPerComponent} = parameters;
+  if (!Number.isSafeInteger(cap) || cap < 0) malformed('predictor output cap is invalid');
+  if (predictor === 1) return input.slice();
+  if (
+    !Number.isSafeInteger(colors) || colors <= 0 ||
+    !Number.isSafeInteger(columns) || columns <= 0 ||
+    ![1, 2, 4, 8, 16].includes(bitsPerComponent)
+  ) {
+    malformed('invalid predictor Colors, Columns, or BitsPerComponent');
+  }
+  const bitsPerRow = columns * colors * bitsPerComponent;
+  if (!Number.isSafeInteger(bitsPerRow) || bitsPerRow <= 0) {
+    throw new ResourceLimitError('predictor row size is unrepresentable');
+  }
+  const rowBytes = Math.ceil(bitsPerRow / 8);
+  if (rowBytes <= 0 || (input.length > 0 && rowBytes > cap)) {
+    throw new ResourceLimitError(`predictor rows exceed ${cap} bytes`);
+  }
+
+  if (predictor === 2) {
+    if (input.length % rowBytes !== 0) malformed('TIFF predictor has a partial row');
+    if (input.length > cap) throw new ResourceLimitError(`predictor output exceeds ${cap} bytes`);
+    const output = input.slice();
+    const mask = (1 << bitsPerComponent) - 1;
+    const read = (row, sample) => {
+      const bit = sample * bitsPerComponent;
+      let value = 0;
+      for (let index = 0; index < bitsPerComponent; index++) {
+        const position = row * rowBytes * 8 + bit + index;
+        value = (value << 1) | ((output[position >>> 3] >>> (7 - (position & 7))) & 1);
+      }
+      return value;
+    };
+    const write = (row, sample, value) => {
+      const bit = sample * bitsPerComponent;
+      for (let index = 0; index < bitsPerComponent; index++) {
+        const position = row * rowBytes * 8 + bit + index;
+        const bitValue = (value >>> (bitsPerComponent - index - 1)) & 1;
+        output[position >>> 3] = bitValue
+          ? output[position >>> 3] | (1 << (7 - (position & 7)))
+          : output[position >>> 3] & ~(1 << (7 - (position & 7)));
+      }
+    };
+    const rows = input.length / rowBytes;
+    for (let row = 0; row < rows; row++) {
+      for (let column = 1; column < columns; column++) {
+        for (let color = 0; color < colors; color++) {
+          const sample = column * colors + color;
+          write(row, sample, (read(row, sample) + read(row, sample - colors)) & mask);
+        }
+      }
+    }
+    return output;
+  }
+
+  if (!Number.isSafeInteger(predictor) || predictor < 10 || predictor > 15) {
+    malformed(`unsupported predictor ${predictor}`);
+  }
+  const encodedRowBytes = rowBytes + 1;
+  if (input.length % encodedRowBytes !== 0) malformed('PNG predictor has a partial row');
+  const rows = input.length / encodedRowBytes;
+  const expectedEncodedBytes = rows * encodedRowBytes;
+  const decodedBytes = rows * rowBytes;
+  if (
+    !Number.isSafeInteger(expectedEncodedBytes) || !Number.isSafeInteger(decodedBytes) ||
+    expectedEncodedBytes > cap || decodedBytes > cap
+  ) {
+    throw new ResourceLimitError(`predictor output exceeds ${cap} bytes`);
+  }
+  const output = new Uint8Array(decodedBytes);
+  const bytesPerPixel = Math.ceil(colors * bitsPerComponent / 8);
+  for (let row = 0; row < rows; row++) {
+    const filter = input[row * encodedRowBytes];
+    if (filter > 4 || (predictor !== 15 && filter !== predictor - 10)) {
+      malformed(`invalid PNG predictor row filter ${filter}`);
+    }
+    for (let column = 0; column < rowBytes; column++) {
+      const encoded = input[row * encodedRowBytes + 1 + column];
+      const outputAt = row * rowBytes + column;
+      const left = column >= bytesPerPixel ? output[outputAt - bytesPerPixel] : 0;
+      const up = row > 0 ? output[outputAt - rowBytes] : 0;
+      const upLeft = row > 0 && column >= bytesPerPixel
+        ? output[outputAt - rowBytes - bytesPerPixel]
+        : 0;
+      let prediction = 0;
+      if (filter === 1) prediction = left;
+      else if (filter === 2) prediction = up;
+      else if (filter === 3) prediction = Math.floor((left + up) / 2);
+      else if (filter === 4) {
+        const estimate = left + up - upLeft;
+        const leftDistance = Math.abs(estimate - left);
+        const upDistance = Math.abs(estimate - up);
+        const upLeftDistance = Math.abs(estimate - upLeft);
+        prediction = leftDistance <= upDistance && leftDistance <= upLeftDistance
+          ? left
+          : upDistance <= upLeftDistance ? up : upLeft;
+      }
+      output[outputAt] = (encoded + prediction) & 0xff;
+    }
+  }
+  return output;
+}
+
 function resolved(entries, key, resolve) {
   const value = entries.get(key);
   return value !== undefined && resolve ? resolve(value) : value;
@@ -339,7 +443,7 @@ export function accountImageXObject(dict, budgets = {}) {
   return checkedImageSize(width, height, bitsPerComponent, components, budgets);
 }
 
-const JPEG_SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce]);
+const JPEG_SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 
 function jpegStartOfFrame(input) {
   if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) {

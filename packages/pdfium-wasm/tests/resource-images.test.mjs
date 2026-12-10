@@ -10,8 +10,8 @@ const name = (value) => ({type: 'name', value});
 const array = (values) => ({type: 'array', values});
 const dictionary = (entries) => ({type: 'dict', entries: new Map(entries)});
 
-function jpeg(width, height, components = 1, precision = 8) {
-  const bytes = [0xff, 0xd8, 0xff, 0xc0, 0, 8 + 3 * components, precision];
+function jpeg(width, height, components = 1, precision = 8, marker = 0xc0) {
+  const bytes = [0xff, 0xd8, 0xff, marker, 0, 8 + 3 * components, precision];
   bytes.push(height >>> 8, height & 0xff, width >>> 8, width & 0xff, components);
   for (let component = 0; component < components; component++) {
     bytes.push(component + 1, 0x11, 0);
@@ -34,6 +34,13 @@ describe('self describing image and row accounting', () => {
     ]);
     expect(accountDctImage(dict, {resolve: (value) => value}, jpeg(3, 2, 3)))
       .toEqual({decodedBytes: 18});
+  });
+
+  test.each([
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+  ])('recognizes JPEG SOF marker 0x%s', (marker) => {
+    expect(accountDctImage(dictionary([]), {}, jpeg(3, 2, 1, 8, marker)))
+      .toEqual({decodedBytes: 6});
   });
 
   test('rejects dictionary/JPEG dimension and component mismatches', () => {

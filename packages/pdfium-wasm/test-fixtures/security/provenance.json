@@ -343,6 +343,42 @@
       "notes": "Valid raw 2x2 DeviceGray inline image; must open and have non-white rendered pixels."
     },
     {
+      "id": "inline-decode-array-valid",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-decode.pdf",
+      "bytes": 551,
+      "sha256": "9f7978fc9c0e558f08c72f58812b7de0ca27585e61a77ab1e0bfe301b38b7988",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline /D is Decode, not DecodeParms; valid /D plus independent /DP Predictor 1 must open."
+    },
+    {
+      "id": "inline-space-ei-valid",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-space-ei.pdf",
+      "bytes": 495,
+      "sha256": "d1c93cbe08a59db9e8294923f13e10297317a37d5a7bb493e3f49b55a597220b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Raw inline pixel bytes followed by space EI space Q; ordinary PDF whitespace is a valid delimiter."
+    },
+    {
+      "id": "inline-filtered-fake-ei",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-filtered-fake-ei.pdf",
+      "bytes": 518,
+      "sha256": "68fab4489773fba51b26fd773fa8c8da764f0226a7c626108bd96d9c1d5a691d",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "RunLength data contains newline EI space inside a literal; only the later candidate yields exactly five decoded pixels."
+    },
+    {
+      "id": "inline-predictor-up-nested-flate-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-predictor-bomb.pdf",
+      "bytes": 925,
+      "sha256": "3b20b863876118fc4d6d277965ceede522f989020208224172736b5eedc612eb",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two PNG Up rows reconstruct a content stream containing a nested Flate inline-image bomb; transformed bytes contain no BI."
+    },
+    {
       "id": "inline-dct-unsupported",
       "path": "packages/pdfium-wasm/test-fixtures/security/inline-dct.pdf",
       "bytes": 522,

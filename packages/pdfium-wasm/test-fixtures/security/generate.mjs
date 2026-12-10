@@ -597,6 +597,47 @@ function inlineValid() {
   )});
 }
 
+function inlineDecodeArray() {
+  return document({content: (pdf) => pdf.addStream('', inlineStream(
+    '/FlateDecode /DP << /Predictor 1 >>',
+    deflateSync(Buffer.from([0, 64, 128, 255])),
+    '/W 2 /H 2 /CS /G /BPC 8 /D [0 1]',
+  ))});
+}
+
+function inlineSpaceEi() {
+  const header = Buffer.from('q BI /W 2 /H 2 /CS /G /BPC 8 ID\n', 'latin1');
+  return document({content: (pdf) => pdf.addStream('', Buffer.concat([
+    header,
+    Buffer.from([0, 64, 128, 255]),
+    Buffer.from(' EI Q\n', 'latin1'),
+  ]))});
+}
+
+function inlineFakeFilteredEi() {
+  return document({content: (pdf) => pdf.addStream('', inlineStream(
+    '/RunLengthDecode',
+    Buffer.from([4, 65, 10, 69, 73, 32, 128]),
+    '/W 5 /H 1 /CS /G /BPC 8',
+  ))});
+}
+
+function predictorInlineBomb() {
+  const secondRow = inlineStream('/FlateDecode', compressedBomb());
+  const firstRow = Buffer.alloc(secondRow.length, 32);
+  const encoded = Buffer.alloc(2 * (secondRow.length + 1));
+  encoded[0] = 2;
+  firstRow.copy(encoded, 1);
+  encoded[secondRow.length + 1] = 2;
+  for (let index = 0; index < secondRow.length; index++) {
+    encoded[secondRow.length + 2 + index] = (secondRow[index] - firstRow[index]) & 0xff;
+  }
+  return document({content: (pdf) => pdf.addStream(
+    `/Filter /FlateDecode /DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns ${secondRow.length} >>`,
+    deflateSync(encoded),
+  )});
+}
+
 function inlineDct() {
   return document({content: (pdf) => pdf.addStream('', inlineStream('/DCTDecode', jpegHeader(1, 1)))});
 }
@@ -896,6 +937,30 @@ const FIXTURES = [
     file: 'inline-valid.pdf',
     bytes: inlineValid(),
     notes: 'Valid raw 2x2 DeviceGray inline image; must open and have non-white rendered pixels.',
+  },
+  {
+    id: 'inline-decode-array-valid',
+    file: 'inline-decode.pdf',
+    bytes: inlineDecodeArray(),
+    notes: 'Inline /D is Decode, not DecodeParms; valid /D plus independent /DP Predictor 1 must open.',
+  },
+  {
+    id: 'inline-space-ei-valid',
+    file: 'inline-space-ei.pdf',
+    bytes: inlineSpaceEi(),
+    notes: 'Raw inline pixel bytes followed by space EI space Q; ordinary PDF whitespace is a valid delimiter.',
+  },
+  {
+    id: 'inline-filtered-fake-ei',
+    file: 'inline-filtered-fake-ei.pdf',
+    bytes: inlineFakeFilteredEi(),
+    notes: 'RunLength data contains newline EI space inside a literal; only the later candidate yields exactly five decoded pixels.',
+  },
+  {
+    id: 'inline-predictor-up-nested-flate-bomb',
+    file: 'inline-predictor-bomb.pdf',
+    bytes: predictorInlineBomb(),
+    notes: 'Two PNG Up rows reconstruct a content stream containing a nested Flate inline-image bomb; transformed bytes contain no BI.',
   },
   {
     id: 'inline-dct-unsupported',

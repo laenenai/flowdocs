@@ -169,7 +169,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(49);
+    expect(provenance.fixtures).toHaveLength(53);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);
@@ -380,6 +380,18 @@ describe('resource limits fail closed with a typed error', () => {
     }
   });
 
+  test.each(['inline-decode.pdf', 'inline-space-ei.pdf', 'inline-filtered-fake-ei.pdf'])(
+    'opens valid inline Decode, space-EI, and deterministic filtered-EI forms: %s',
+    (name) => {
+      const doc = facade.open_document(fixture(name));
+      try {
+        expect(doc.page_count()).toBe(1);
+      } finally {
+        doc.free();
+      }
+    },
+  );
+
   test('counts the valid ObjStm header pair boundary and opens its document', () => {
     const doc = facade.open_document(fixture('object-stream.pdf'));
     try {
@@ -402,6 +414,7 @@ describe('resource limits fail closed with a typed error', () => {
     'inline-bomb-flate.pdf',
     'inline-bomb-lzw.pdf',
     'inline-bomb-runlength.pdf',
+    'inline-predictor-bomb.pdf',
     'object-stream-bomb.pdf',
     'device-n-too-many.pdf',
     'composed-reference-depth.pdf',

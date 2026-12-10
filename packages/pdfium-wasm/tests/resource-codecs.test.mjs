@@ -106,6 +106,18 @@ describe('bounded stream decoders', () => {
     expect(() => checkDecodedStreamLimits(bytes)).not.toThrow();
   });
 
+  test('reconstructs an LZW predictor before validating ObjStm contents', () => {
+    const decoded = Buffer.from('6 0 << >>');
+    const encoded = Uint8Array.from([2, ...decoded]);
+    const data = Buffer.from(packLzw([256, ...encoded, 257]));
+    const bytes = Buffer.concat([
+      Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Length ${data.length} /Type /ObjStm /N 1 /First 4 /Filter /LZWDecode /DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 9 >> >>\nstream\n`, 'latin1'),
+      data,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    ]);
+    expect(() => checkDecodedStreamLimits(bytes)).not.toThrow();
+  });
+
   test('reports malformed LZW as DecodeError', () => {
     expect(() => decodeLzwBounded(Uint8Array.of(0xff), 1024)).toThrow(DecodeError);
   });

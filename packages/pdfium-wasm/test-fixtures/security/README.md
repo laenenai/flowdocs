@@ -49,7 +49,11 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `crypt-filter.pdf` | `/Crypt` stream pipeline; fails closed before PDFium. |
 | `inline-bomb-flate.pdf`, `inline-bomb-lzw.pdf`, `inline-bomb-runlength.pdf` | `BI/ID/EI` bombs inside decoded content. Inline images use the same 64 MiB codec budget and reject before PDFium. |
 | `inline-valid.pdf` | Raw 2×2 DeviceGray inline image; opens and renders non-white pixels. |
-| `inline-dct.pdf`, `inline-missing-ei.pdf` | Inline DCT is unsupported, and `ID` without EOL+EI+delimiter is malformed; both reject before PDFium. |
+| `inline-decode.pdf` | Valid `/D [0 1]` alongside independent `/DP << /Predictor 1 >>`; proves `/D` means Decode, not DecodeParms. |
+| `inline-space-ei.pdf` | Raw inline pixels followed by space EI space Q; opens after exact row-length EI selection. NUL/tab/FF/space/newline variants have direct tests. |
+| `inline-filtered-fake-ei.pdf` | Filtered RunLength data includes a fake whitespace EI inside a literal; preflight tries exact-size candidates and the document opens at the true EI. |
+| `inline-predictor-bomb.pdf` | Two PNG-Up rows reconstruct content containing a nested Flate inline bomb; reconstruction precedes scanning and rejects before PDFium. TIFF 2, every PNG family, malformed rows, packed samples, and LZW predictor reconstruction have focused tests. |
+| `inline-dct.pdf`, `inline-missing-ei.pdf` | Inline DCT is unsupported, and `ID` without a valid whitespace-delimited EI is malformed; both reject before PDFium. |
 | `object-stream-bomb.pdf` | `/ObjStm /N 200000` exceeds the object inventory including outer definitions before PDFium. `object-stream.pdf` remains the valid exactly-one-pair boundary and opens. |
 | `jpx-unsupported.pdf`, `jbig2-unsupported.pdf`, `ccitt-unsupported.pdf` | Unsupported v1 codecs return typed `UnsupportedStreamFilter`; their dimensions are not guessed. |
 | `dct-mismatch.pdf` | Dictionary width disagrees with JPEG SOF and fails closed; valid DCT corpus documents still open. |
@@ -63,7 +67,7 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 49 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 53 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The
@@ -86,7 +90,7 @@ definitions including ObjStm members, 64 indirect references per composed
 xref types), 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
 nested arrays/dictionaries. Every intermediate decode-stage output counts toward
 the 256 MiB aggregate, including images nested in decoded content. Excess and unexpected stack/depth failures become
-`OpenFailed` without handing the document to PDFium. Every 49-file fixture stays
+`OpenFailed` without handing the document to PDFium. Every 53-file fixture stays
 below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
 cases are synthesized in memory because literal object headers cannot fit that
 fixture-size ceiling; the compact `deep-reference.pdf` and `xref-chain.pdf` files
