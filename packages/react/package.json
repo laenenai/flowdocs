@@ -52,6 +52,7 @@
     "@lexical/table": "0.54.0",
     "@lexical/utils": "0.54.0",
     "@lexical/yjs": "0.54.0",
+    "flowdoc-pdf": "0.1.0",
     "lexical": "0.54.0",
     "pdfium-wasm": "*",
     "y-protocols": "^1.0.6",
