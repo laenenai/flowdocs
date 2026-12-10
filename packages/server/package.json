@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../../scripts/copy-api-docs.mjs",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && cp src/pdf-parse-core.mjs dist/pdf-parse-core.mjs && node ../../scripts/copy-api-docs.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
@@ -38,6 +38,7 @@
     "jose": "^6.2.19",
     "lexical": "0.54.0",
     "multer": "^2.5.0",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.23.1",
     "prom-client": "^15.1.3",
     "sharp": "^0.35.6",

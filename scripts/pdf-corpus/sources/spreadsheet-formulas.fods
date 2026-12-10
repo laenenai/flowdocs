@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.2"
+  office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+  <office:body>
+    <office:spreadsheet>
+      <table:table table:name="Budget">
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Region</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q1</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q2</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q3</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q4</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>north</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="120"><text:p>120</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="135"><text:p>135</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="150"><text:p>150</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="160"><text:p>160</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>south</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="98"><text:p>98</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="101"><text:p>101</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="118"><text:p>118</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="124"><text:p>124</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>east</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="141"><text:p>141</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="128"><text:p>128</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="137"><text:p>137</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="149"><text:p>149</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>west</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="77"><text:p>77</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="85"><text:p>85</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="91"><text:p>91</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="96"><text:p>96</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>total</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=SUM([.A2:.A5])" office:value-type="float" office:value="436"><text:p>436</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=SUM([.B2:.B5])" office:value-type="float" office:value="449"><text:p>449</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=SUM([.C2:.C5])" office:value-type="float" office:value="496"><text:p>496</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=SUM([.D2:.D5])" office:value-type="float" office:value="529"><text:p>529</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>average</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=AVERAGE([.A2:.A5])" office:value-type="float" office:value="109"><text:p>109</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=AVERAGE([.B2:.B5])" office:value-type="float" office:value="112.25"><text:p>112.25</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=AVERAGE([.C2:.C5])" office:value-type="float" office:value="124"><text:p>124</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=AVERAGE([.D2:.D5])" office:value-type="float" office:value="132.25"><text:p>132.25</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </office:spreadsheet>
+  </office:body>
+</office:document>

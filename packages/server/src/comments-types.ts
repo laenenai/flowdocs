@@ -13,12 +13,14 @@ export type CommentReply = {
 };
 
 /**
- * A thread is either a legacy text/mark thread or an image pin. Image
- * coordinates are normalized to the displayed image (0..1).
+ * A thread is a legacy text/mark thread, an image pin, or a PDF annotation.
+ * Image coordinates are normalized to the displayed image (0..1); PDF pages
+ * are zero-based.
  */
 export type CommentAnchor =
   | {kind: 'text'}
-  | {kind: 'image'; assetId: string; x: number; y: number};
+  | {kind: 'image'; assetId: string; x: number; y: number}
+  | {kind: 'pdf'; assetId: string; annotationId: string; page: number};
 
 export type CommentThread = {
   id: string;
@@ -37,14 +39,17 @@ export type CommentThread = {
 
 export type CreateCommentThreadInput = {
   id: string;
-  /** Empty for image threads. */
+  /** Empty for image and PDF threads. */
   quote: string;
   body: string;
   author: CommentAuthor;
-  /** Present for image threads; x/y must both be supplied with it. */
+  /** Present for image threads with x/y, or PDF threads with annotationId/page. */
   assetId?: string;
   x?: number;
   y?: number;
+  annotationId?: string;
+  /** Zero-based PDF page index. */
+  page?: number;
   /** Optional association with a live template block. */
   blockId?: string;
 };

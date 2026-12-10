@@ -1,0 +1,62 @@
+# cargo-deny checks for the FlowDoc Rust workspace (packages/pdfium-wasm).
+#
+# Run by `npm run security:check` as
+#   cargo deny --config deny.toml check
+# from packages/pdfium-wasm, once packages/pdfium-wasm/Cargo.lock exists.
+# The gate skips this only while the Rust crate itself is absent.
+#
+# This file is fail-closed: every policy denies or restricts, and no
+# advisory, crate, or license is silenced. If a check fails, report the
+# finding and fix it or record an explicit review decision — never add a
+# blanket ignore here.
+
+[advisories]
+# RustSec advisories are fetched from the default advisory database on
+# every run. Nothing may be ignored silently; report findings instead of
+# adding ids here.
+ignore = []
+# A yanked crate version is a supply-chain red flag, not a warning.
+yanked = "deny"
+# Unmaintained or unsound crates fail wherever they sit in the graph.
+unmaintained = "all"
+unsound = "all"
+
+[bans]
+# Duplicate versions are reported but do not fail the build; escalate a
+# specific duplicate only with a reviewed reason.
+multiple-versions = "warn"
+deny = []
+skip = []
+
+[licenses]
+# Mirrors scripts/security-license-allowlist.json plus the SPDX ids the
+# Rust toolchain crates themselves declare (Unicode data, the Apache LLVM
+# exception). PDFium's engine licenses are pinned and noticed on the npm
+# side (packages/pdfium-wasm/vendor/pdfium on the pdf-block branch).
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "ISC",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "CC0-1.0",
+  "BlueOak-1.0.0",
+  "MPL-2.0",
+  "Zlib",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+]
+# `allow` is the complete allowlist: any license not listed here is denied.
+# The former explicit `deny` list was removed in cargo-deny 0.22; this keeps
+# the same fail-closed policy without the deprecated key.
+confidence-threshold = 0.93
+
+[sources]
+# Only crates.io may supply crates; git dependencies and unknown registries
+# are denied so a swapped source cannot enter the build silently.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

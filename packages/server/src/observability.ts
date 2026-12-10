@@ -12,7 +12,7 @@ const ROUTES = new Set([
   '/api/documents/:id', '/api/documents/:id/markdown', '/api/documents/:id/tree',
   '/api/documents/:id/comments', '/api/events', '/api/ready',
   '/api/privacy/erasures', '/api/privacy/erasures/:erasureId/approve',
-  '/api/privacy/holds', '/api/privacy/holds/:holdId', '/metrics', 'hocuspocus:update',
+  '/api/privacy/holds', '/api/privacy/holds/:holdId', '/api/csp-report', '/metrics', 'hocuspocus:update',
   'hocuspocus:authenticate', 'tree-retention-worker', 'unknown', 'unmatched',
 ]);
 const RESULTS = new Set(['success', 'failure', 'denied', 'rate-limited', 'dry-run', 'erased', 'held']);
@@ -24,6 +24,7 @@ const ERROR_CODES = new Set([
   'FlowdocSweepFailed','RoomReconciliationFailed','ShutdownFailed','RedisListenerFailed',
   'RedisHealthFailed','PostgresHealthFailed','TreeEventListenerFailed','TreeProjectionFailed',
   'TreePublishFailed','TreeReconciliationFailed','TreeRestoreFailed','TreeAuthoringFailed',
+  'PdfFeatureDisabled','PdfAuditFailed',
 ]);
 const STATUS = new Set(['1xx', '2xx', '3xx', '4xx', '5xx', 'unknown']);
 const LATENCY = new Set(['0-9ms', '10-49ms', '50-99ms', '100-249ms', '250-999ms', '1s+', 'unknown']);

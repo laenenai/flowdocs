@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.2"
+  office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:automatic-styles>
+    <style:style style:name="Pbreak" style:family="paragraph">
+      <style:paragraph-properties fo:break-before="page"/>
+    </style:style>
+    <style:style style:name="H1" style:family="paragraph">
+      <style:text-properties fo:font-size="20pt" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="Body" style:family="paragraph">
+      <style:text-properties fo:font-size="11pt"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:text>
+<text:p text:style-name="H1">Long document layout</text:p>
+      <text:p text:style-name="Body">This page-break fixture keeps exactly one paragraph per page.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page two</text:p>
+      <text:p text:style-name="Body">Each page starts with a heading and a short body paragraph, so page counts are predictable for the gate.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page three</text:p>
+      <text:p text:style-name="Body">A slightly longer paragraph that still fits on the page without wrapping into a second block of filler text or forcing extra spacing between lines.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page four</text:p>
+      <text:p text:style-name="Body">Short entry.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page five</text:p>
+      <text:p text:style-name="Body">Headings and paragraphs alternate so the extractor sees a repeated, regular structure across pages.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page six</text:p>
+      <text:p text:style-name="Body">Another paragraph, followed on the next page by the penultimate entry of this fixture.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page seven</text:p>
+      <text:p text:style-name="Body">Nearly done; the final page follows this one.</text:p>
+      <text:p text:style-name="Pbreak"/>
+      <text:p text:style-name="H1">Page eight</text:p>
+      <text:p text:style-name="Body">The last page of the page-break fixture.</text:p>
+    </office:text>
+  </office:body>
+</office:document>

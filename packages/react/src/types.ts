@@ -1,5 +1,7 @@
+import type {AnyLexicalExtension} from 'lexical';
 import type {CommentsConfig} from './comments/types';
 import type {AssetsConfig} from './assets/types';
+import type {PdfProviderValue} from 'flowdoc-pdf/provider';
 import type {CommandsConfig} from './commands/types';
 import type {MentionsConfig} from './mentions/types';
 import type {HostAnchorConfig} from './anchors/types';
@@ -83,6 +85,19 @@ export type CollaborativeEditorProps = {
    */
   assets?: AssetsConfig;
   /**
+   * Optional PDF engine wiring for PDF blocks (`PdfProviderValue`). When
+   * set, the editor renders its PDF blocks as openable covers — the cover
+   * uses the host's `assets.pdf.loadThumbnail` hook or, without one, page 1
+   * rendered once through the injected renderer — and clicking a block
+   * opens the modal `PdfViewer` with these values. Omit it to keep PDF
+   * blocks as inert covers: no renderer is then ever constructed and no
+   * engine downloaded, exactly like today. Covers render lazily, only when
+   * a block nears the viewport, and their cache is scoped to this value's
+   * renderer and byte loader: re-creating the value object is harmless, but
+   * a new `renderer` or `loadBytes` identity retires the cached covers.
+   */
+  pdf?: PdfProviderValue;
+  /**
    * Optional host anchor integration. When set, the editor shows “Insert
    * anchor” and “Insert anchor block” actions and renders host components for
    * anchor nodes. Omit it to keep existing anchors readable as labels.
@@ -136,4 +151,13 @@ export type CollaborativeEditorProps = {
    * the gutter.
    */
   blocks?: BlockPolicyMap;
+  /**
+   * Host-supplied Lexical extensions registered alongside the editor's base
+   * bundle, so a host can add custom nodes or editor behaviour without
+   * forking the package. The base `collaborativeEditorExtension` (exported
+   * from the package entry) is always included; hosts never rebuild the
+   * editor's built-ins. Keep the array stable (module scope or `useMemo`):
+   * a new array identity recreates the Lexical editor and its state is lost.
+   */
+  extensions?: readonly AnyLexicalExtension[];
 };

@@ -1,0 +1,16 @@
+[package]
+name = "pdfium-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "PDFium compiled to WebAssembly behind the FlowDoc PDF facade"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"

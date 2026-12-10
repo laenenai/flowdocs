@@ -36,6 +36,7 @@ import {
 } from './tree/route-coverage.js';
 import {PostgresTreeEventBus} from './tree/event-bus.js';
 import {PostgresContentChangeListener} from './content-events.js';
+import {PostgresCommentEventListener} from './comment-events.js';
 import {createTreeEventHub} from './tree/event-hub.js';
 import {sweepContentInvalidations} from './tree/review-db.js';
 import {
@@ -491,6 +492,20 @@ export async function main(): Promise<void> {
     },
   });
   await contentEvents.start();
+  // Comment change wake-ups fan out on their own dedicated LISTEN
+  // connection, mirroring the content listener: one parked pg.Client —
+  // never a pooled one — reconnected with backoff, feeding the per-document
+  // subscribers the SSE route serves.
+  const commentEvents = new PostgresCommentEventListener({
+    connectionString: env.DATABASE_URL,
+    onError: () => {
+      operationalError(
+        'CommentEventListenerFailed',
+        '/api/documents/:id/comments/events',
+      );
+    },
+  });
+  await commentEvents.start();
   const contentInvalidationSweeper = setInterval(() => {
     void sweepContentInvalidations({bus: treeBus}).catch(() => {
       operationalError('TreePublishFailed', '/api/documents/:id/tree');
@@ -554,6 +569,7 @@ export async function main(): Promise<void> {
     treeBus,
     treeHub,
     contentEvents,
+    commentEvents,
   });
   const httpServer: HttpServer = app.listen(env.API_PORT, env.API_BIND_HOST, () => {
     console.log(`API        http://localhost:${env.API_PORT}`);
@@ -619,6 +635,7 @@ export async function main(): Promise<void> {
         await postgresMonitor.stop();
         heartbeatTransport.close();
         await contentEvents.stop();
+        await commentEvents.stop();
         await collab.server.destroy();
       },
     },

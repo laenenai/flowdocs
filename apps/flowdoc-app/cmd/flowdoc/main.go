@@ -114,7 +114,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parse API_UPSTREAM %q: %w", cfg.APIUpstream, err)
 	}
-	tokens := httpserver.NewSessionTokenSource(sessions, issuer, checker, authorizer, cfg.CookieName, cfg.DemoBucket, cfg.DemoRole, nil)
+	tokens := httpserver.NewSessionTokenSource(sessions, issuer, checker, authorizer, appStore, cfg.CookieName, cfg.DemoBucket, cfg.DemoRole, nil)
 	apiProxy := proxy.NewAPIProxy(upstream, tokens)
 
 	// The SPA: the Vite build directory (or, under the embedspa tag,
@@ -135,6 +135,7 @@ func run() error {
 		APIProxy:   apiProxy,
 		APITokens:  tokens,
 		AppStore:   appStore,
+		PdfStore:   appStore,
 		Web:        webassets.NewHandler(build),
 	})
 

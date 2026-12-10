@@ -60,7 +60,9 @@ it('round-trips a built archive', async () => {
   const parsed = await parseFlowdoc(bytes, limits);
   expect(parsed.manifest.profile).toBe('archive');
   expect(parsed.document.root.type).toBe('root');
-  expect(parsed.assets.get(BUILD_ASSET_ID)?.processed.mimeType).toBe('image/png');
+  expect(parsed.assets.get(BUILD_ASSET_ID)).toMatchObject({
+    processed: {mimeType: 'image/png'},
+  });
   expect(parsed.assets.get(BUILD_ASSET_ID)?.entry.path).toBe(ASSET_PATH);
   expect(parsed.comments?.threads.map((thread) => thread.id)).toEqual(['c-1']);
   expect(parsed.history?.versions).toHaveLength(2);

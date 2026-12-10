@@ -51,6 +51,10 @@ export function applyAssetOutputFormat(
       return pipeline.gif();
     case 'image/avif':
       return pipeline.avif({quality: 55});
+    case 'application/pdf':
+      // PDFs are full-only and never re-encoded; the responsive pipeline
+      // filters them out before any sharp call reaches this function.
+      return pipeline;
   }
 }
 
@@ -69,6 +73,8 @@ export function assetOutputMatchesMime(
       return format === 'gif';
     case 'image/avif':
       return format === 'heif' || format === 'avif';
+    case 'application/pdf':
+      return false;
   }
 }
 

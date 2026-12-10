@@ -9,6 +9,8 @@ import type {AssetSummary} from '../assets-types.js';
 import type {Actor} from '../auth-types.js';
 import type {CommentThread} from '../comments-types.js';
 import {listCommentThreads} from '../comments-db.js';
+import {listPdfAnnotationsForDocument} from '../pdf-annotations-db.js';
+import type {PdfAnnotation} from '../pdf-annotations.js';
 import {getDocument, getDocumentState, pool} from '../db.js';
 import {
   getLatestVersion,
@@ -25,11 +27,13 @@ import {
   recordFlowdocTransfer,
   type FlowdocTransferAuditInput,
 } from './audit-db.js';
+import {annotationLookup} from './annotations.js';
 import {buildFlowdoc} from './build.js';
 import {FlowdocError} from './errors.js';
 import type {FlowdocLimits} from './limits.js';
 import {FLOWDOC_LEXICAL_VERSION} from './parse.js';
 import type {
+  FlowdocAnnotationsFile,
   FlowdocAssetEntry,
   FlowdocCommentsFile,
   FlowdocCommentThread,
@@ -38,6 +42,7 @@ import type {
   FlowdocProfile,
 } from './types.js';
 import {
+  FLOWDOC_ANNOTATIONS_FILE,
   FLOWDOC_ASSETS_DIR,
   FLOWDOC_COMMENTS_FILE,
   FLOWDOC_DOCUMENT_FILE,
@@ -64,6 +69,7 @@ type ExportSnapshot = {
   document: DocumentSummary;
   documentState: SerializedEditorState;
   comments: FlowdocCommentsFile | null;
+  annotations: FlowdocAnnotationsFile | null;
   history: FlowdocHistoryFile | null;
   assets: Array<{summary: AssetSummary; entry: FlowdocAssetEntry}>;
   warnings: string[];
@@ -132,10 +138,12 @@ export async function exportFlowdoc(
       lexicalVersion: FLOWDOC_LEXICAL_VERSION,
       document: snapshot.documentState,
       comments: snapshot.comments,
+      annotations: snapshot.annotations,
       history: snapshot.history,
-      assets: snapshot.assets.map(({entry}, index) => ({
+      assets: snapshot.assets.map(({entry, summary}, index) => ({
         entry,
         bytes: assetBytes[index]!,
+        pageCount: summary.pageCount,
       })),
       warnings: snapshot.warnings,
       limits: options.limits,
@@ -230,14 +238,15 @@ async function readExportSnapshot(
       documentState = readStoredStateAsJSON(latest.state);
     }
 
-    const commentsPromise =
-      options.profile === 'archive'
-        ? listCommentThreads(documentId, client)
-        : Promise.resolve([]);
-    const [storedComments, allAssets] = await Promise.all([
-      commentsPromise,
-      listAssets(documentId, client),
-    ]);
+    // One pg client cannot have concurrent queries queued without a pg@8
+    // deprecation warning; keep this snapshot's reads sequential.
+    const storedComments = options.profile === 'archive'
+      ? await listCommentThreads(documentId, client)
+      : [];
+    // Content still reads live annotations so omission is visible in the
+    // export warnings; only archive serializes their contents.
+    const storedAnnotations = await listPdfAnnotationsForDocument(documentId, client);
+    const allAssets = await listAssets(documentId, client);
     const referencedAssetIds = collectReferencedAssetIds(documentState);
     const byId = new Map(allAssets.map((asset) => [asset.id, asset]));
     for (const assetId of referencedAssetIds) {
@@ -255,9 +264,22 @@ async function readExportSnapshot(
     }));
 
     const warnings: string[] = [];
+    if (options.profile === 'content' && storedAnnotations.length > 0) {
+      warnings.push('annotations omitted for the content profile');
+    }
+    const annotations =
+      options.profile === 'archive'
+        ? exportAnnotations(storedAnnotations, options.limits, warnings)
+        : null;
     const comments =
       options.profile === 'archive'
-        ? await exportComments(documentId, storedComments, client, warnings)
+        ? await exportComments(
+            documentId,
+            storedComments,
+            client,
+            warnings,
+            annotationLookup(annotations),
+          )
         : null;
 
     let historyMetas: VersionStateMeta[] = [];
@@ -283,6 +305,7 @@ async function readExportSnapshot(
     assertExportPreflight(
       documentState,
       comments,
+      annotations,
       historyMetas,
       historyTruncated,
       assets.map((asset) => asset.entry),
@@ -325,6 +348,7 @@ async function readExportSnapshot(
       assertExactExportPreflight(
         documentState,
         comments,
+        annotations,
         historyBytes.length,
         assets.map((asset) => asset.entry),
         options.limits,
@@ -337,6 +361,7 @@ async function readExportSnapshot(
       document,
       documentState,
       comments,
+      annotations,
       history: exportedHistory,
       assets,
       warnings,
@@ -352,11 +377,52 @@ async function readExportSnapshot(
   }
 }
 
+function exportAnnotations(
+  rows: PdfAnnotation[],
+  limits: FlowdocLimits,
+  warnings: string[],
+): FlowdocAnnotationsFile {
+  const maximum = Math.min(rows.length, limits.maxCommentThreads);
+  const allWithinCount: FlowdocAnnotationsFile = {
+    version: 1,
+    annotations: rows.slice(0, maximum),
+  };
+  if (serializeJson(allWithinCount).length <= limits.maxCommentsBytes) {
+    if (maximum !== rows.length) {
+      warnings.push('annotations truncated to fit export limits');
+    }
+    return allWithinCount;
+  }
+  let low = 0;
+  let high = maximum;
+  let best = -1;
+  let file: FlowdocAnnotationsFile = {version: 1, annotations: []};
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const candidate: FlowdocAnnotationsFile = {
+      version: 1,
+      annotations: rows.slice(0, count),
+    };
+    if (serializeJson(candidate).length <= limits.maxCommentsBytes) {
+      best = count;
+      file = candidate;
+      low = count + 1;
+    } else {
+      high = count - 1;
+    }
+  }
+  if (best !== rows.length) {
+    warnings.push('annotations truncated to fit export limits');
+  }
+  return file;
+}
+
 async function exportComments(
   documentId: string,
   threads: CommentThread[],
   client: PoolClient,
   warnings: string[],
+  annotations: ReadonlyMap<string, {assetId: string; page: number}>,
 ): Promise<FlowdocCommentsFile> {
   const exported: FlowdocCommentThread[] = [];
   for (const thread of threads) {
@@ -366,6 +432,21 @@ async function exportComments(
       if (asset === null) {
         anchor = {kind: 'text'};
         warnings.push('image comment anchor degraded to text');
+      }
+    } else if (anchor.kind === 'pdf') {
+      const annotation = annotations.get(anchor.annotationId);
+      const asset = annotation === undefined
+        ? null
+        : await getAsset(documentId, anchor.assetId, client);
+      if (
+        asset === null ||
+        asset.mimeType !== 'application/pdf' ||
+        annotation === undefined ||
+        annotation.assetId !== anchor.assetId ||
+        annotation.page !== anchor.page
+      ) {
+        anchor = {kind: 'text'};
+        warnings.push('pdf comment anchor degraded to text');
       }
     }
     exported.push({
@@ -438,12 +519,15 @@ function assetExtension(mimeType: AssetSummary['mimeType']): string {
       return '.gif';
     case 'image/avif':
       return '.avif';
+    case 'application/pdf':
+      return '.pdf';
   }
 }
 
 function assertExportPreflight(
   document: SerializedEditorState,
   comments: FlowdocCommentsFile | null,
+  annotations: FlowdocAnnotationsFile | null,
   historyMetas: VersionStateMeta[],
   historyTruncated: boolean,
   assets: FlowdocAssetEntry[],
@@ -470,6 +554,7 @@ function assertExportPreflight(
   assertExactExportPreflight(
     document,
     comments,
+    annotations,
     historyEstimate,
     assets,
     limits,
@@ -479,6 +564,7 @@ function assertExportPreflight(
 function assertExactExportPreflight(
   document: SerializedEditorState,
   comments: FlowdocCommentsFile | null,
+  annotations: FlowdocAnnotationsFile | null,
   historyBytes: number,
   assets: FlowdocAssetEntry[],
   limits: FlowdocLimits,
@@ -487,6 +573,7 @@ function assertExactExportPreflight(
     FLOWDOC_MANIFEST_FILE,
     FLOWDOC_DOCUMENT_FILE,
     ...(comments === null ? [] : [FLOWDOC_COMMENTS_FILE]),
+    ...(annotations === null ? [] : [FLOWDOC_ANNOTATIONS_FILE]),
     ...(historyBytes === 0 ? [] : [FLOWDOC_HISTORY_FILE]),
     ...assets.map((asset) => asset.path),
   ];
@@ -500,6 +587,7 @@ function assertExactExportPreflight(
   const estimate =
     serializeJson(document).length +
     (comments === null ? 0 : serializeJson(comments).length) +
+    (annotations === null ? 0 : serializeJson(annotations).length) +
     historyBytes +
     assets.reduce((sum, asset) => sum + asset.byteSize, 0) +
     entryOverhead;

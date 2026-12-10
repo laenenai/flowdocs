@@ -127,6 +127,45 @@ export const treeAuthoringMutations = new Counter({
   registers: [registry],
 });
 
+const PDF_PARSE_FAILURE_REASONS = ['malformed', 'too_many_pages', 'timeout', 'worker', 'busy'] as const;
+const PDF_WORKER_CRASH_KINDS = ['error', 'exit', 'messageerror', 'fatal'] as const;
+const PDF_CSP_DIRECTIVES = ['script-src', 'worker-src', 'connect-src', 'img-src', 'style-src', 'default-src', 'unknown'] as const;
+const PDF_CSP_DISPOSITIONS = ['enforce', 'report'] as const;
+
+export type PdfParseFailureReason = (typeof PDF_PARSE_FAILURE_REASONS)[number];
+export type PdfWorkerCrashKind = (typeof PDF_WORKER_CRASH_KINDS)[number];
+export type PdfCspDirective = (typeof PDF_CSP_DIRECTIVES)[number];
+export type PdfCspDisposition = (typeof PDF_CSP_DISPOSITIONS)[number];
+
+const pdfParseFailures = new Counter({
+  name: 'flowdoc_pdf_parse_failures_total',
+  help: 'Rejected server-side PDF parses, by bounded failure reason.',
+  labelNames: ['reason'],
+  registers: [registry],
+});
+const pdfWorkerCrashes = new Counter({
+  name: 'flowdoc_pdf_worker_crashes_total',
+  help: 'Server PDF parse-worker failures, by worker event kind.',
+  labelNames: ['kind'],
+  registers: [registry],
+});
+const pdfOom = new Counter({
+  name: 'flowdoc_pdf_oom_total',
+  help: 'Server PDF parse-worker exits or fatal errors consistent with memory exhaustion.',
+  registers: [registry],
+});
+const pdfCspReports = new Counter({
+  name: 'flowdoc_pdf_csp_reports_total',
+  help: 'Sanitized CSP violation reports, by bounded directive and disposition.',
+  labelNames: ['directive', 'disposition'],
+  registers: [registry],
+});
+const pdfAuditFailures = new Counter({
+  name: 'flowdoc_pdf_audit_failures_total',
+  help: 'Best-effort PDF download audit inserts that failed.',
+  registers: [registry],
+});
+
 /**
  * The fixed metrics surface Task 13 produces. The extra Redis counters
  * below live in the same registry but outside this object, keeping the
@@ -134,11 +173,19 @@ export const treeAuthoringMutations = new Counter({
  */
 /** Rejects identifiers, hashes, URLs, and user-controlled metric dimensions. */
 export function assertSafeMetricLabels(labels: Record<string, string>): void {
-  const allowed = new Set(['method','route','status','operation','outcome','client','dependency','result']);
+  const allowed = new Set(['method','route','status','operation','outcome','client','dependency','result','reason','kind','directive','disposition']);
   for (const [name,value] of Object.entries(labels)) {
     if (!allowed.has(name) || !/^[A-Za-z0-9_:./*?=&-]{1,128}$/.test(value) ||
       /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i.test(value) ||
       /(?:[a-f0-9]{32,}|[A-Za-z0-9_-]{22,})/.test(value)) {
+      throw new Error('Unsafe metric label cardinality');
+    }
+    if (
+      (name === 'reason' && !(PDF_PARSE_FAILURE_REASONS as readonly string[]).includes(value)) ||
+      (name === 'kind' && !(PDF_WORKER_CRASH_KINDS as readonly string[]).includes(value)) ||
+      (name === 'directive' && !(PDF_CSP_DIRECTIVES as readonly string[]).includes(value)) ||
+      (name === 'disposition' && !(PDF_CSP_DISPOSITIONS as readonly string[]).includes(value))
+    ) {
       throw new Error('Unsafe metric label cardinality');
     }
   }
@@ -154,6 +201,11 @@ export const metrics: {
   historyFlushSeconds: Histogram;
   httpRequestSeconds: Histogram;
   treeAuthoringMutations: Counter;
+  pdfParseFailures: Counter;
+  pdfWorkerCrashes: Counter;
+  pdfOom: Counter;
+  pdfCspReports: Counter;
+  pdfAuditFailures: Counter;
 } = {
   registry,
   wsConnections,
@@ -164,7 +216,31 @@ export const metrics: {
   historyFlushSeconds,
   httpRequestSeconds,
   treeAuthoringMutations,
+  pdfParseFailures,
+  pdfWorkerCrashes,
+  pdfOom,
+  pdfCspReports,
+  pdfAuditFailures,
 };
+
+export function recordPdfParseFailure(reason: PdfParseFailureReason): void {
+  assertSafeMetricLabels({reason});
+  pdfParseFailures.inc({reason});
+}
+
+export function recordPdfWorkerCrash(kind: PdfWorkerCrashKind): void {
+  assertSafeMetricLabels({kind});
+  pdfWorkerCrashes.inc({kind});
+}
+
+export function recordPdfOom(): void {
+  pdfOom.inc();
+}
+
+export function recordPdfCspReport(input: {directive: string; disposition: string}): void {
+  assertSafeMetricLabels(input);
+  pdfCspReports.inc({directive: input.directive, disposition: input.disposition});
+}
 
 /** Redis publish outcomes: `delivered` or `error` — a fixed pair. */
 export const redisPublishes = new Counter({
@@ -234,6 +310,14 @@ export const lifecycleNotifyFailures = new Counter({
   name: 'flowdoc_document_lifecycle_notify_failures_total',
   help:
     'Post-commit document_lifecycle pg_notify failures (a failed notify leaves live rooms serving a deleted/rotated document until the reconciliation sweep evicts them).',
+  registers: [registry],
+});
+
+/** Post-commit pg_notify failures for comment change events. */
+export const commentEventPublishFailures = new Counter({
+  name: 'flowdoc_comment_event_publish_failures_total',
+  help:
+    'Post-commit flowdoc_comments pg_notify failures (a failed notify leaves SSE comment listeners stale until the next change, a reconnect, or the polling fallback).',
   registers: [registry],
 });
 

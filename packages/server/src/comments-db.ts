@@ -3,6 +3,13 @@ import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
 
 import {pool} from './db.js';
+import {notifyCommentChanged} from './comment-events.js';
+import type {
+  CommentEvent,
+  CommentEventClient,
+} from './comment-events.js';
+import {commentEventPublishFailures} from './metrics.js';
+import {operationalError} from './observability.js';
 import type {
   CommentAnchor,
   CommentAuthor,
@@ -37,6 +44,8 @@ type CommentThreadRow = {
   asset_id: string | null;
   asset_x: number | null;
   asset_y: number | null;
+  annotation_id: string | null;
+  page: number | null;
   resolved: boolean;
   block_id: string | null;
   created_at: Date;
@@ -58,6 +67,8 @@ function threadSelect(replyLimit?: number): string {
       t.asset_id,
       t.asset_x,
       t.asset_y,
+      t.annotation_id,
+      t.page,
       t.resolved,
       t.block_id,
       t.created_at,
@@ -112,7 +123,22 @@ function anchorOf(row: CommentThreadRow): CommentAnchor {
       y: Number(row.asset_y),
     };
   }
-  // Columns predate image anchors (or an asset was hard-deleted): keep the
+  if (
+    row.anchor_kind === 'pdf' &&
+    row.asset_id !== null &&
+    row.annotation_id !== null &&
+    row.page !== null &&
+    Number.isInteger(row.page) &&
+    row.page >= 0
+  ) {
+    return {
+      kind: 'pdf',
+      assetId: row.asset_id,
+      annotationId: row.annotation_id,
+      page: row.page,
+    };
+  }
+  // Columns predate image/PDF anchors (or an asset was hard-deleted): keep the
   // thread readable as a legacy text thread.
   return {kind: 'text'};
 }
@@ -300,21 +326,56 @@ export async function getCommentThread(
   return result.rows[0] ? toThread(result.rows[0]) : null;
 }
 
+/**
+ * Best-effort publish of one comment change event. Every caller runs
+ * after its change is already durable, so a failed notify must not fail
+ * the committed mutation (the lifecycle-event doctrine): the caller
+ * would retry and duplicate a comment that exists. The failure is not
+ * silent — it counts against `flowdoc_comment_event_publish_failures`
+ * (an alert signal) and logs — and listeners recover through the next
+ * event, a reconnect, or the polling fallback.
+ */
+async function publishCommentEvent(
+  event: CommentEvent,
+  client?: CommentEventClient,
+): Promise<void> {
+  try {
+    await notifyCommentChanged(event, client);
+  } catch {
+    commentEventPublishFailures.inc();
+    operationalError('CommentEventPublishFailed');
+  }
+}
+
 export async function createCommentThread(
   documentId: string,
   input: CreateCommentThreadInput,
 ): Promise<CommentThread> {
   try { assertCommentBudget({body: input.body,quote: input.quote}); }
   catch { throw new HttpError(413,'Comment payload exceeds its budget','CommentPayloadTooLarge'); }
-  const isImage = input.assetId !== undefined;
+  const isPdf = input.annotationId !== undefined || input.page !== undefined;
+  const isImage = input.assetId !== undefined && !isPdf;
   if (isImage && (input.x === undefined || input.y === undefined)) {
     throw new Error('Image anchor requires both x and y coordinates');
+  }
+  if (
+    isPdf &&
+    (typeof input.assetId !== 'string' || input.assetId.length === 0 ||
+      typeof input.annotationId !== 'string' || input.annotationId.length === 0)
+  ) {
+    throw new Error('PDF anchor requires assetId and annotationId');
+  }
+  if (
+    isPdf &&
+    (!Number.isInteger(input.page) || input.page! < 0 || input.page! > 2_147_483_647)
+  ) {
+    throw new Error('PDF anchor page must be a non-negative integer');
   }
   await pool.query(
     `INSERT INTO comment_threads
        (id, document_id, quote, body, author_id, author_name, author_color,
-        anchor_kind, asset_id, asset_x, asset_y, block_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        anchor_kind, asset_id, asset_x, asset_y, annotation_id, page, block_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       input.id,
       documentId,
@@ -323,10 +384,12 @@ export async function createCommentThread(
       input.author.id,
       input.author.name,
       input.author.color ?? null,
-      isImage ? 'image' : 'text',
-      isImage ? input.assetId : null,
+      isPdf ? 'pdf' : isImage ? 'image' : 'text',
+      isPdf || isImage ? input.assetId : null,
       isImage ? input.x : null,
       isImage ? input.y : null,
+      isPdf ? input.annotationId : null,
+      isPdf ? input.page : null,
       input.blockId ?? null,
     ],
   );
@@ -334,6 +397,20 @@ export async function createCommentThread(
   if (!thread) {
     throw new Error('Comment thread was not created');
   }
+  // The insert is durable; publish the identifier-only event through the
+  // same pool so a listener refetching on it already sees the thread.
+  await publishCommentEvent(
+    {
+      documentId,
+      threadId: input.id,
+      kind: 'created',
+      at: new Date().toISOString(),
+      ...(isPdf && input.annotationId !== undefined
+        ? {annotationId: input.annotationId}
+        : {}),
+    },
+    pool,
+  );
   return thread;
 }
 
@@ -361,6 +438,26 @@ export async function addCommentReply(
       input.author.color ?? null,
     ],
   );
+  // A reply updates its thread: bump updated_at so clients can order
+  // threads by activity, then publish one identifier-only event.
+  await pool.query(
+    `UPDATE comment_threads
+        SET updated_at = now()
+      WHERE document_id = $1 AND id = $2`,
+    [documentId, threadId],
+  );
+  await publishCommentEvent(
+    {
+      documentId,
+      threadId,
+      kind: 'updated',
+      at: new Date().toISOString(),
+      ...(exists.anchor.kind === 'pdf'
+        ? {annotationId: exists.anchor.annotationId}
+        : {}),
+    },
+    pool,
+  );
   return getCommentThread(documentId, threadId);
 }
 
@@ -379,33 +476,55 @@ export async function setCommentResolved({
   actor,
 }: SetCommentResolvedInput): Promise<CommentThread | null> {
   const client = await pool.connect();
+  let annotationId: string | undefined;
   try {
-    await client.query('BEGIN');
-    await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-    const existing = await client.query(
-      `SELECT id FROM comment_threads
-        WHERE document_id = $1 AND id = $2
-        FOR UPDATE`,
-      [documentId, threadId],
-    );
-    if (existing.rows[0] === undefined) {
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [documentId],
+      );
+      const existing = await client.query<{
+        anchor_kind: string | null;
+        annotation_id: string | null;
+      }>(
+        `SELECT anchor_kind, annotation_id FROM comment_threads
+          WHERE document_id = $1 AND id = $2
+          FOR UPDATE`,
+        [documentId, threadId],
+      );
+      if (existing.rows[0] === undefined) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      annotationId = existing.rows[0].anchor_kind === 'pdf'
+        ? existing.rows[0].annotation_id ?? undefined
+        : undefined;
+      await client.query(
+        `UPDATE comment_threads
+            SET resolved = $3, updated_at = now()
+          WHERE document_id = $1 AND id = $2`,
+        [documentId, threadId, resolved],
+      );
+      void actor;
+      await client.query('COMMIT');
+    } catch (error) {
       await client.query('ROLLBACK');
-      return null;
+      throw error;
     }
-    await client.query(
-      `UPDATE comment_threads
-          SET resolved = $3, updated_at = now()
-        WHERE document_id = $1 AND id = $2`,
-      [documentId, threadId, resolved],
+    // The resolution is durable. Publish on the same connection, after
+    // the COMMIT: a resolve that rolled back must never notify, or a
+    // listener would refetch an unchanged thread.
+    await publishCommentEvent(
+      {
+        documentId,
+        threadId,
+        kind: 'updated',
+        at: new Date().toISOString(),
+        ...(annotationId === undefined ? {} : {annotationId}),
+      },
+      client,
     );
-    void actor;
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
   } finally {
     client.release();
   }
@@ -423,31 +542,53 @@ export async function deleteCommentThread({
   threadId,
 }: DeleteCommentThreadInput): Promise<boolean> {
   const client = await pool.connect();
+  let annotationId: string | undefined;
   try {
-    await client.query('BEGIN');
-    await client.query(
-      'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
-      [documentId],
-    );
-    const existing = await client.query(
-      `SELECT id FROM comment_threads
-        WHERE document_id = $1 AND id = $2
-        FOR UPDATE`,
-      [documentId, threadId],
-    );
-    if (existing.rows[0] === undefined) {
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT id FROM documents WHERE id = $1 FOR UPDATE',
+        [documentId],
+      );
+      const existing = await client.query<{
+        anchor_kind: string | null;
+        annotation_id: string | null;
+      }>(
+        `SELECT anchor_kind, annotation_id FROM comment_threads
+          WHERE document_id = $1 AND id = $2
+          FOR UPDATE`,
+        [documentId, threadId],
+      );
+      if (existing.rows[0] === undefined) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      annotationId = existing.rows[0].anchor_kind === 'pdf'
+        ? existing.rows[0].annotation_id ?? undefined
+        : undefined;
+      await client.query(
+        'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
+        [documentId, threadId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
       await client.query('ROLLBACK');
-      return false;
+      throw error;
     }
-    await client.query(
-      'DELETE FROM comment_threads WHERE document_id = $1 AND id = $2',
-      [documentId, threadId],
+    // The delete is durable. Publish on the same connection, after the
+    // COMMIT: a delete that rolled back must never notify, or a listener
+    // would refetch a thread that is still there.
+    await publishCommentEvent(
+      {
+        documentId,
+        threadId,
+        kind: 'deleted',
+        at: new Date().toISOString(),
+        ...(annotationId === undefined ? {} : {annotationId}),
+      },
+      client,
     );
-    await client.query('COMMIT');
     return true;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
   } finally {
     client.release();
   }
@@ -477,12 +618,14 @@ export async function insertImportedCommentThreads(
     for (const thread of threads) {
       const anchor = thread.anchor;
       const isImage = anchor.kind === 'image';
+      const isPdf = anchor.kind === 'pdf';
       await client.query(
         `INSERT INTO comment_threads
            (id, document_id, quote, body, author_id, author_name, author_color,
-            anchor_kind, asset_id, asset_x, asset_y, resolved,
-            created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            anchor_kind, asset_id, asset_x, asset_y, annotation_id, page,
+            resolved, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 $14, $15, $16)`,
         [
           thread.id,
           documentId,
@@ -491,10 +634,12 @@ export async function insertImportedCommentThreads(
           thread.author.id,
           thread.author.name,
           thread.author.color ?? null,
-          isImage ? 'image' : 'text',
-          isImage ? anchor.assetId : null,
+          isPdf ? 'pdf' : isImage ? 'image' : 'text',
+          isPdf || isImage ? anchor.assetId : null,
           isImage ? anchor.x : null,
           isImage ? anchor.y : null,
+          isPdf ? anchor.annotationId : null,
+          isPdf ? anchor.page : null,
           thread.resolved,
           new Date(thread.createdAt),
           new Date(thread.updatedAt),

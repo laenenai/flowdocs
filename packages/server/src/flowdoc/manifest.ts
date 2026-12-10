@@ -4,6 +4,7 @@ import type {AssetMimeType} from '../assets-types.js';
 import {FlowdocError} from './errors.js';
 import type {FlowdocLimits} from './limits.js';
 import {
+  FLOWDOC_ANNOTATIONS_FILE,
   FLOWDOC_ASSETS_DIR,
   FLOWDOC_COMMENTS_FILE,
   FLOWDOC_FORMAT,
@@ -13,6 +14,7 @@ import {
 } from './types.js';
 import type {
   FlowdocActor,
+  FlowdocAnnotationsInfo,
   FlowdocAssetEntry,
   FlowdocCommentsInfo,
   FlowdocFeatureName,
@@ -38,6 +40,7 @@ export type BuildManifestInput = {
   document: SerializedEditorState;
   assets: FlowdocAssetEntry[];
   commentsCount: number;
+  annotationsCount?: number;
   historyVersions: number;
   historyIncluded: boolean;
   checksums: Record<string, string>;
@@ -69,13 +72,16 @@ const ASSET_MIME_EXTENSIONS: Record<AssetMimeType, string> = {
   'image/webp': '.webp',
   'image/avif': '.avif',
   'image/gif': '.gif',
+  'application/pdf': '.pdf',
 };
 
 const KNOWN_FEATURES: readonly FlowdocFeatureName[] = [
   'images',
+  'pdfs',
   'hostAnchors',
   'blockIds',
   'comments',
+  'pdfAnnotations',
   'history',
   'sealedBlocks',
 ];
@@ -87,9 +93,11 @@ const KNOWN_FEATURES: readonly FlowdocFeatureName[] = [
  */
 const SUPPORTED_REQUIRED_FEATURES: ReadonlySet<string> = new Set([
   'images',
+  'pdfs',
   'hostAnchors',
   'blockIds',
   'comments',
+  'pdfAnnotations',
   'history',
 ]);
 
@@ -104,6 +112,7 @@ const REQUIRED_MANIFEST_KEYS: readonly string[] = [
   'requiredFeatures',
   'assets',
   'comments',
+  'annotations',
   'history',
   'checksumAlgorithm',
   'checksums',
@@ -142,7 +151,7 @@ function unsupportedFeature(name: string): FlowdocError {
     422,
     'UnsupportedFeature',
     `Unsupported feature '${name}' in requiredFeatures; this reader ` +
-      `supports images, hostAnchors, blockIds, comments, and history`,
+      `supports images, pdfs, hostAnchors, blockIds, comments, pdfAnnotations, and history`,
   );
 }
 
@@ -167,7 +176,14 @@ function describeValue(value: unknown): string {
  */
 export function buildManifest(input: BuildManifestInput): FlowdocManifest {
   const profile = requireProfile(input.profile);
+  const annotationsCount = input.annotationsCount ?? 0;
   if (profile === 'content') {
+    if (annotationsCount !== 0) {
+      throw invalidProfileOption(
+        'the content profile cannot include annotations ' +
+          '(annotationsCount must be 0)',
+      );
+    }
     if (input.commentsCount !== 0) {
       throw invalidProfileOption(
         'the content profile cannot include comments ' +
@@ -191,6 +207,9 @@ export function buildManifest(input: BuildManifestInput): FlowdocManifest {
   if (!isNonNegativeInteger(input.commentsCount)) {
     throw invalidManifest('commentsCount must be a non-negative integer');
   }
+  if (!isNonNegativeInteger(annotationsCount)) {
+    throw invalidManifest('annotationsCount must be a non-negative integer');
+  }
   if (!isNonNegativeInteger(input.historyVersions)) {
     throw invalidManifest('historyVersions must be a non-negative integer');
   }
@@ -209,10 +228,12 @@ export function buildManifest(input: BuildManifestInput): FlowdocManifest {
 
   const walk = walkDocument(input.document);
   const features: FlowdocFeatures = {
-    images: assets.length > 0,
+    images: assets.some((asset) => asset.mimeType !== 'application/pdf'),
+    pdfs: assets.some((asset) => asset.mimeType === 'application/pdf'),
     hostAnchors: walk.hostAnchors,
     blockIds: walk.blockIds,
     comments: profile === 'archive',
+    pdfAnnotations: annotationsCount > 0,
     history: input.historyIncluded,
     sealedBlocks: walk.sealedBlocks,
   };
@@ -224,6 +245,11 @@ export function buildManifest(input: BuildManifestInput): FlowdocManifest {
     included: includeComments,
     file: includeComments ? FLOWDOC_COMMENTS_FILE : null,
     count: input.commentsCount,
+  };
+  const annotations: FlowdocAnnotationsInfo = {
+    included: includeComments,
+    file: includeComments ? FLOWDOC_ANNOTATIONS_FILE : null,
+    count: annotationsCount,
   };
   const history: FlowdocHistoryInfo = includeHistory
     ? {included: true, file: FLOWDOC_HISTORY_FILE, versions: input.historyVersions}
@@ -240,6 +266,7 @@ export function buildManifest(input: BuildManifestInput): FlowdocManifest {
     requiredFeatures,
     assets,
     comments,
+    annotations,
     history,
     checksumAlgorithm: 'sha256',
     checksums,
@@ -346,6 +373,8 @@ export function parseManifest(
 
   for (const key of REQUIRED_MANIFEST_KEYS) {
     if (!Object.hasOwn(raw, key)) {
+      // v1 archives written before PDF annotations have no declaration.
+      if (key === 'annotations') continue;
       throw invalidManifest(`missing required key '${key}'`);
     }
   }
@@ -381,6 +410,9 @@ export function parseManifest(
   );
   const assets = validateAssets(raw.assets, limits);
   const comments = validateCommentsInfo(raw.comments, profile);
+  const annotations = Object.hasOwn(raw, 'annotations')
+    ? validateAnnotationsInfo(raw.annotations, profile)
+    : {included: false, file: null, count: 0} satisfies FlowdocAnnotationsInfo;
   const history = validateHistoryInfo(raw.history, profile);
   if (features.comments !== comments.included) {
     throw invalidManifest(
@@ -392,6 +424,17 @@ export function parseManifest(
     throw invalidManifest(
       `features.history must match history.included ` +
         `(${features.history} vs ${history.included})`,
+    );
+  }
+  const hasPdfs = assets.some((asset) => asset.mimeType === 'application/pdf');
+  if (features.pdfs !== hasPdfs) {
+    throw invalidManifest(
+      `features.pdfs must match the presence of PDF assets (${features.pdfs} vs ${hasPdfs})`,
+    );
+  }
+  if (features.pdfAnnotations !== (annotations.count > 0)) {
+    throw invalidManifest(
+      'features.pdfAnnotations must match whether annotations.count is non-zero',
     );
   }
   if (raw.checksumAlgorithm !== 'sha256') {
@@ -418,6 +461,7 @@ export function parseManifest(
     requiredFeatures,
     assets,
     comments,
+    annotations,
     history,
     checksumAlgorithm: 'sha256',
     checksums,
@@ -543,7 +587,11 @@ function validateFeatures(value: unknown): {
   const known = new Set<string>(KNOWN_FEATURES);
   const features = {} as FlowdocFeatures;
   for (const name of KNOWN_FEATURES) {
-    features[name] = requireBoolean(value[name], `features.${name}`);
+    if ((name === 'pdfs' || name === 'pdfAnnotations') && value[name] === undefined) {
+      features[name] = false;
+    } else {
+      features[name] = requireBoolean(value[name], `features.${name}`);
+    }
   }
   const warnings: string[] = [];
   for (const [name, entry] of Object.entries(value)) {
@@ -671,6 +719,38 @@ function validateCommentsInfo(
   if (!included && count !== 0) {
     throw invalidManifest(
       'comments.count must be 0 when comments are not included',
+    );
+  }
+  return {included, file, count};
+}
+
+function validateAnnotationsInfo(
+  value: unknown,
+  profile: FlowdocProfile,
+): FlowdocAnnotationsInfo {
+  if (!isObject(value)) {
+    throw invalidManifest('annotations must be an object');
+  }
+  const included = requireBoolean(value.included, 'annotations.included');
+  const count = requireNonNegativeInteger(value.count, 'annotations.count');
+  const file = requireInfoFile(
+    value.file,
+    'annotations.file',
+    FLOWDOC_ANNOTATIONS_FILE,
+    included,
+  );
+  // An absent or explicitly empty declaration is accepted for legacy v1
+  // archives. The writer always emits included=true for archive, but readers
+  // must still open archives produced before annotations existed.
+  if (profile === 'content' && included) {
+    throw invalidManifest(
+      'the content profile must set annotations.included to false and ' +
+        'annotations.file to null',
+    );
+  }
+  if (!included && count !== 0) {
+    throw invalidManifest(
+      'annotations.count must be 0 when annotations are not included',
     );
   }
   return {included, file, count};

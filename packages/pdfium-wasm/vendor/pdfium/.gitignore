@@ -1,0 +1,10 @@
+# Everything in this directory is fetched and SHA-256-verified by
+# scripts/pdfium/fetch-pdfium.mjs; only the provenance record and the
+# upstream license texts are committed.
+*
+!README.md
+!provenance.json
+!LICENSE.md
+!THIRD_PARTY_NOTICES.md
+!.gitignore
+!.npmignore

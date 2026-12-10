@@ -15,6 +15,16 @@ try {
   await run('npm', ['run', 'build', '-w', 'flowdoc-template-authoring']);
   await run('npm', ['run', 'build', '-w', '@flowdoc/app-web']);
 
+  // Ship the pinned PDFium license/notices with the SPA as well as the npm
+  // package; the license files are not part of the Vite source graph.
+  const noticeDir = path.join(webDist, 'pdfium-notices');
+  await fs.mkdir(noticeDir, {recursive: true});
+  for (const name of ['LICENSE.md', 'THIRD_PARTY_NOTICES.md', 'provenance.json']) {
+    await fs.copyFile(
+      path.join(ROOT, 'packages/pdfium-wasm/vendor/pdfium', name),
+      path.join(noticeDir, name),
+    );
+  }
   await fs.rm(embeddedDist, {recursive: true, force: true});
   await fs.cp(webDist, embeddedDist, {recursive: true});
   await fs.mkdir(path.join(ROOT, '.data'), {recursive: true});

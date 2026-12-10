@@ -78,7 +78,11 @@ beforeEach(() => {
     token: `token-${documentId}`,
     expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
   }));
-  getAppConfigMock.mockResolvedValue({ collabUrl: 'ws://collab.test', bucket: 'demo' });
+  getAppConfigMock.mockResolvedValue({
+    collabUrl: 'ws://collab.test',
+    bucket: 'demo',
+    pdfEnabled: false,
+  });
   useAuthMock.mockReturnValue({
     loading: false,
     user: { id: 'u1', name: 'Ada', email: 'ada@example.com', color: '#2563eb' },

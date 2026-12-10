@@ -1,0 +1,6 @@
+region,nodes,cores,memory_gib,storage_tib
+north,12,96,384,1.5
+south,8,64,256,1.0
+east,15,120,480,2.0
+west,6,48,192,0.5
+central,21,168,672,3.5

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Quarterly system review</title></head>
+<body>
+  <h1>Quarterly system review</h1>
+  <h2>Summary</h2>
+  <p>
+    This synthetic report exercises plain prose rendering: paragraphs that
+    flow across lines, headings at several levels, and mixed inline
+    punctuation such as dashes — like this one — plus parentheses (rarely
+    nested (twice)) and ellipses… all of which the text extractor must
+    preserve in reading order.
+  </p>
+  <p>
+    The second paragraph repeats the layout stress with different line
+    lengths so that wrapped text, hyphenation boundaries, and font metrics
+    vary across the page. No real names, accounts, or customer data appear
+    anywhere in this document; every sentence is generated filler for the
+    gate corpus.
+  </p>
+  <h2>Findings</h2>
+  <ol>
+    <li>Tile rendering stays within the clip rectangle for fractional scales.</li>
+    <li>Text extraction reports characters in PDFium reading order.</li>
+    <li>Page geometry accounts for rotation and crop boxes.</li>
+  </ol>
+  <h2>Risks</h2>
+  <ul>
+    <li>Large pages multiply tile counts quadratically.</li>
+    <li>Image-only scans carry no extractable text.</li>
+  </ul>
+  <blockquote>
+    Prepared by scripts/pdf-corpus/generate.mjs. This document is synthetic.
+  </blockquote>
+  <p>
+    A final paragraph pushes the document past one page so pagination joins
+    the covered surface. It also holds a longer run of ordinary words to
+    give the per-character extraction path a realistic workload, with the
+    last sentence ending on a simple period.
+  </p>
+
+</body>
+</html>

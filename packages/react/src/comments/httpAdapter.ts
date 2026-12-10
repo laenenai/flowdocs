@@ -1,4 +1,6 @@
 import type {
+  CommentAnchor,
+  CommentEvent,
   CommentThread,
   CommentsAdapter,
   CreateCommentInput,
@@ -6,6 +8,50 @@ import type {
 } from './types';
 
 type HttpCommentThread = CommentThread & {nextReplyCursor?: number | null};
+
+function parseCommentAnchor(value: unknown): CommentAnchor | null {
+  if (value === null || typeof value !== 'object') return null;
+  const anchor = value as {
+    kind?: unknown;
+    assetId?: unknown;
+    x?: unknown;
+    y?: unknown;
+    annotationId?: unknown;
+    page?: unknown;
+  };
+  if (anchor.kind === 'text') return {kind: 'text'};
+  if (
+    anchor.kind === 'image' &&
+    typeof anchor.assetId === 'string' && anchor.assetId.length > 0 &&
+    typeof anchor.x === 'number' && Number.isFinite(anchor.x) &&
+    anchor.x >= 0 && anchor.x <= 1 &&
+    typeof anchor.y === 'number' && Number.isFinite(anchor.y) &&
+    anchor.y >= 0 && anchor.y <= 1
+  ) {
+    return {kind: 'image', assetId: anchor.assetId, x: anchor.x, y: anchor.y};
+  }
+  if (
+    anchor.kind === 'pdf' &&
+    typeof anchor.assetId === 'string' && anchor.assetId.length > 0 &&
+    typeof anchor.annotationId === 'string' && anchor.annotationId.length > 0 &&
+    typeof anchor.page === 'number' && Number.isInteger(anchor.page) && anchor.page >= 0
+  ) {
+    return {
+      kind: 'pdf',
+      assetId: anchor.assetId,
+      annotationId: anchor.annotationId,
+      page: anchor.page,
+    };
+  }
+  return null;
+}
+
+function parseHttpCommentThread(value: unknown): HttpCommentThread | null {
+  if (value === null || typeof value !== 'object') return null;
+  const anchor = parseCommentAnchor((value as {anchor?: unknown}).anchor);
+  if (anchor === null) return null;
+  return {...value, anchor} as HttpCommentThread;
+}
 
 export type HttpCommentsAdapterOptions = {
   /**
@@ -47,6 +93,67 @@ async function readBody(response: Response): Promise<unknown> {
   } catch {
     return text;
   }
+}
+
+/**
+ * Parses one `\n\n`-terminated SSE frame into a `CommentEvent`. `:` comment
+ * lines (heartbeats, `: connected`) are ignored, frames for any other event
+ * name are dropped, and malformed or partial payloads yield `null` rather
+ * than an error — the stream stays open for the next frame.
+ */
+function parseCommentEventFrame(frame: string): CommentEvent | null {
+  let eventName: string | null = null;
+  const dataLines: string[] = [];
+  for (const line of frame.split('\n')) {
+    if (line.length === 0 || line.startsWith(':')) {
+      continue;
+    }
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) {
+      value = value.slice(1);
+    }
+    if (field === 'event') {
+      eventName = value;
+    } else if (field === 'data') {
+      dataLines.push(value);
+    }
+  }
+  if (eventName !== 'comments' || dataLines.length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dataLines.join('\n'));
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object') {
+    return null;
+  }
+  const {documentId, threadId, kind, at, annotationId} = parsed as {
+    documentId?: unknown;
+    threadId?: unknown;
+    kind?: unknown;
+    at?: unknown;
+    annotationId?: unknown;
+  };
+  if (
+    typeof documentId !== 'string' ||
+    typeof threadId !== 'string' ||
+    typeof at !== 'string'
+  ) {
+    return null;
+  }
+  if (kind !== 'created' && kind !== 'updated' && kind !== 'deleted') {
+    return null;
+  }
+  const event: CommentEvent = {documentId, threadId, kind, at};
+  if (typeof annotationId === 'string' && annotationId.length > 0) {
+    event.annotationId = annotationId;
+  }
+  return event;
 }
 
 /**
@@ -151,7 +258,9 @@ export function createHttpCommentsAdapter(
           signal,
         );
         for (const item of result.threads) {
-          const {nextReplyCursor, ...thread} = item;
+          const parsed = parseHttpCommentThread(item);
+          if (parsed === null) continue;
+          const {nextReplyCursor, ...thread} = parsed;
           pending.push({thread,replyCursor: nextReplyCursor});
         }
         cursor = assertNextCursor(result.nextCursor,cursor);
@@ -211,6 +320,75 @@ export function createHttpCommentsAdapter(
         )}`,
         {method: 'DELETE'},
       );
+    },
+
+    subscribe(documentId, listener, signal) {
+      // fetch (not EventSource) keeps the bearer token in the Authorization
+      // header; the internal controller lets the returned unsubscribe abort
+      // even when the caller supplied no signal of their own.
+      const controller = new AbortController();
+      let active = true;
+
+      const onCallerAbort = (): void => {
+        controller.abort();
+      };
+      if (signal) {
+        if (signal.aborted) {
+          controller.abort();
+        } else {
+          signal.addEventListener('abort', onCallerAbort);
+        }
+      }
+
+      const off = (): void => {
+        if (!active) {
+          return;
+        }
+        active = false;
+        signal?.removeEventListener('abort', onCallerAbort);
+        controller.abort();
+      };
+
+      void (async () => {
+        try {
+          const dynamicHeaders =
+            typeof options.headers === 'function'
+              ? await options.headers()
+              : (options.headers ?? {});
+          const response = await doFetch(
+            `${baseUrl}/api/documents/${encodeURIComponent(documentId)}/comments/events`,
+            {headers: new Headers(dynamicHeaders), signal: controller.signal},
+          );
+          if (!active || !response.ok || !response.body) {
+            return;
+          }
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          for (;;) {
+            const {done, value} = await reader.read();
+            if (done || !active) {
+              break;
+            }
+            buffer += decoder.decode(value, {stream: true});
+            let separator = buffer.indexOf('\n\n');
+            while (separator !== -1) {
+              const frame = buffer.slice(0, separator);
+              buffer = buffer.slice(separator + 2);
+              const event = parseCommentEventFrame(frame);
+              if (event && active) {
+                listener(event);
+              }
+              separator = buffer.indexOf('\n\n');
+            }
+          }
+        } catch {
+          // Aborted or the transport dropped mid-frame. Reconnect/fallback
+          // handling lives in the polling caller; this stream stays closed.
+        }
+      })();
+
+      return off;
     },
   };
 }

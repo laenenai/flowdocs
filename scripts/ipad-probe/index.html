@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Physical iPad / iOS PDF probe</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 1100px; margin: 0 auto; padding: 20px; line-height: 1.45; }
+    .warning { border: 2px solid #a05a00; padding: 12px; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+    th, td { border: 1px solid #888; padding: 8px; text-align: left; vertical-align: top; }
+    th:last-child, td:last-child { width: 38%; }
+    .PASS { color: #087f23; font-weight: 700; }
+    .FAIL { color: #c1121f; font-weight: 700; }
+    .PENDING { color: #9a6700; font-weight: 700; }
+    canvas { display: block; max-width: 100%; height: auto; border: 1px solid #888; background: white; }
+    textarea { box-sizing: border-box; width: 100%; min-height: 110px; font: 14px/1.4 ui-monospace, monospace; }
+    #report { min-height: 300px; white-space: pre; }
+    button, input { font: inherit; margin: 6px 6px 6px 0; }
+    button { min-height: 44px; padding: 8px 14px; }
+    input[type=file] { display: block; max-width: 100%; }
+    code { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Physical iPad / iOS PDF probe</h1>
+  <p class="warning">DEVICE VERIFICATION: AWAITING A PHYSICAL DEVICE RUN. Desktop Chromium/WebKit results are not evidence of iPad or iOS support.</p>
+  <p>Use only the bundled sample or other synthetic test PDFs. Do not select customer or confidential documents. The LAN server can read non-hidden repository files; stop it after the probe.</p>
+  <p id="overall">Automatic checks starting. Text copy needs a tap; file upload needs the iOS picker.</p>
+  <table aria-label="PDF probe checks">
+    <thead><tr><th>Check</th><th>Result</th><th>Details</th></tr></thead>
+    <tbody id="checks"></tbody>
+  </table>
+
+  <h2>Page 1 render</h2>
+  <canvas id="rendered" width="1" height="1" aria-label="Page 1 rendered by the worker"></canvas>
+
+  <h2>Text selection + copy</h2>
+  <p>After rendering finishes, tap the button. It selects the text extracted by <code>text_page(0)</code>, calls <code>document.execCommand('copy')</code>, and tries <code>navigator.clipboard.readText()</code> where the browser permits it.</p>
+  <textarea id="pdf-text" readonly aria-label="PDF text layer" placeholder="Waiting for the real PDF text layer"></textarea>
+  <button id="copy-text-button" type="button" disabled>Select PDF text and copy</button>
+
+  <h2>iOS file picker</h2>
+  <p>Choose the bundled <code>showcase.pdf</code> or another non-sensitive test PDF. The check records the picked name and byte size; it does not upload the file.</p>
+  <label for="pdf-file">Test PDF</label>
+  <input id="pdf-file" type="file" accept="application/pdf">
+
+  <h2>Copyable JSON report</h2>
+  <button id="copy-report-button" type="button">Copy JSON report</button>
+  <span id="report-copy-result" role="status"></span>
+  <textarea id="report" readonly aria-label="JSON probe report"></textarea>
+
+  <script type="module">
+    const CHECKS = [
+      ['module-worker', 'Module worker construction + termination'],
+      ['canvas-bitmap', 'OffscreenCanvas + createImageBitmap'],
+      ['pdf-render', 'Real PDF open/render + transferred ImageBitmap + visible ink'],
+      ['text-copy', 'text_page selection + copy'],
+      ['file-picker', 'application/pdf file picker'],
+      ['worker-reopen', 'Close/terminate + fresh-worker re-open'],
+      ['kill-switch', 'Optional /bff/config kill switch'],
+    ];
+    const rows = new Map();
+    const reportElement = document.getElementById('report');
+    const textElement = document.getElementById('pdf-text');
+    const copyTextButton = document.getElementById('copy-text-button');
+    const fileInput = document.getElementById('pdf-file');
+    const canvas = document.getElementById('rendered');
+    let latestText = '';
+    let latestAssets;
+    let workerSequence = 0;
+
+    window.__ipadProbeAutoComplete = false;
+    window.__ipadProbeReport = {
+      schemaVersion: 1,
+      deviceVerification: 'awaiting a physical device run; desktop Chromium/WebKit results do not verify iPad/iOS support',
+      startedAt: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      secureContext: window.isSecureContext,
+      checks: CHECKS.map(([id, name]) => ({id, name, status: 'PENDING', detail: 'not run yet'})),
+      summary: {},
+    };
+    for (const check of window.__ipadProbeReport.checks) {
+      const row = document.createElement('tr');
+      row.dataset.checkId = check.id;
+      const name = document.createElement('td');
+      name.textContent = check.name;
+      const status = document.createElement('td');
+      const detail = document.createElement('td');
+      row.append(name, status, detail);
+      document.getElementById('checks').append(row);
+      rows.set(check.id, {status, detail});
+    }
+    refreshReport();
+    copyTextButton.addEventListener('click', runTextCopy);
+    fileInput.addEventListener('change', runFileCheck);
+    document.getElementById('copy-report-button').addEventListener('click', copyReport);
+    runAutomaticChecks();
+
+    async function runAutomaticChecks() {
+      await runModuleWorkerCheck();
+      await runCanvasCheck();
+      const first = await runPdfCheck();
+      await runReopenCheck(first?.assets, first?.result);
+      await runKillSwitchCheck();
+      window.__ipadProbeAutoComplete = true;
+      refreshReport();
+    }
+
+    async function runModuleWorkerCheck() {
+      const started = performance.now();
+      let worker;
+      try {
+        worker = new Worker('./probe-worker.mjs', {type: 'module', name: 'ipad-probe-construction'});
+        await waitForReady(worker, 30_000);
+        worker.terminate();
+        worker = undefined;
+        record('module-worker', 'PASS', 'Real module worker loaded the built facade loader, posted ready, and was terminated.', {
+          constructionMs: roundedMs(started), terminated: true,
+        });
+      } catch (error) {
+        record('module-worker', 'FAIL', describe(error));
+      } finally {
+        worker?.terminate();
+      }
+    }
+
+    async function runCanvasCheck() {
+      try {
+        if (typeof OffscreenCanvas !== 'function') throw new Error('OffscreenCanvas is unavailable');
+        if (typeof createImageBitmap !== 'function') throw new Error('createImageBitmap is unavailable');
+        const offscreen = new OffscreenCanvas(8, 8);
+        const context = offscreen.getContext('2d');
+        if (!context) throw new Error('OffscreenCanvas has no 2D context');
+        context.fillStyle = '#123456';
+        context.fillRect(0, 0, 8, 8);
+        const bitmap = await createImageBitmap(offscreen);
+        const valid = bitmap.width === 8 && bitmap.height === 8;
+        bitmap.close();
+        if (!valid) throw new Error('createImageBitmap returned incorrect dimensions');
+        record('canvas-bitmap', 'PASS', 'Constructed OffscreenCanvas, created an 8x8 ImageBitmap, and closed it.');
+      } catch (error) {
+        record('canvas-bitmap', 'FAIL', describe(error));
+      }
+    }
+
+    async function runPdfCheck() {
+      try {
+        const assets = await fetchAssets();
+        latestAssets = assets;
+        const {result} = await renderInFreshWorker(assets);
+        if (result.textCharCount < 1) throw new Error('text_page returned no text for the sample');
+        textElement.value = result.text;
+        // Textarea values normalize CRLF to LF; use the DOM-normalized length
+        // for selection and clipboard readback so the full value is selected.
+        latestText = textElement.value;
+        copyTextButton.disabled = false;
+        record('text-copy', 'PENDING', 'Text extracted; tap “Select PDF text and copy” to exercise the browser copy path.');
+        const {bitmap, ...metadata} = result;
+        drawAndCheckInk(bitmap, metadata);
+        record('pdf-render', 'PASS', `Opened showcase.pdf (${result.pageCount} page(s)); worker rendered page 1 at ${result.width}x${result.height}; transferred bitmap has visible non-blank ink.`, {
+          pageCount: result.pageCount,
+          width: result.width,
+          height: result.height,
+          workerNonBlankPixels: result.workerNonBlankPixels,
+          mainThreadNonBlankPixels: metadata.mainThreadNonBlankPixels,
+          inkFraction: metadata.inkFraction,
+          timings: result.timings,
+        });
+        return {assets, result};
+      } catch (error) {
+        record('pdf-render', 'FAIL', describe(error));
+        copyTextButton.disabled = true;
+        record('text-copy', 'FAIL', 'No real text layer is available because PDF open/render failed.');
+        return undefined;
+      }
+    }
+
+    async function runReopenCheck(assets, firstResult) {
+      if (!assets || !firstResult) {
+        record('worker-reopen', 'FAIL', 'The first document did not open, so a fresh-worker close/re-open could not be proven.');
+        return;
+      }
+      try {
+        const {result, workerId, terminated} = await renderInFreshWorker(assets);
+        result.bitmap.close();
+        if (!firstResult.documentClosed || !result.documentClosed || !terminated) {
+          throw new Error('document close or worker termination was not observed');
+        }
+        if (result.pageCount !== firstResult.pageCount || result.workerNonBlankPixels < 1) {
+          throw new Error('fresh-worker re-open returned inconsistent results');
+        }
+        record('worker-reopen', 'PASS', `Closed document handles, terminated worker #${workerId - 1}, then opened and rendered the same PDF in fresh worker #${workerId}.`, {
+          firstWorkerId: workerId - 1,
+          freshWorkerId: workerId,
+          firstDocumentClosed: firstResult.documentClosed,
+          reopenedDocumentClosed: result.documentClosed,
+          freshWorkerTerminated: terminated,
+          timings: result.timings,
+        });
+      } catch (error) {
+        record('worker-reopen', 'FAIL', describe(error));
+      }
+    }
+
+    async function runTextCopy() {
+      record('text-copy', 'PENDING', 'Selection and copy gesture in progress.');
+      try {
+        if (!latestText) throw new Error('there is no extracted text to select');
+        textElement.focus();
+        textElement.select();
+        textElement.setSelectionRange(0, latestText.length);
+        const selected = textElement.selectionStart === 0 && textElement.selectionEnd === latestText.length;
+        if (!selected) throw new Error('the textarea selection range was not applied');
+        const copied = document.execCommand('copy');
+        let clipboardReadBack = 'not exposed by this browser/context';
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          try {
+            const clipboard = await withTimeout(navigator.clipboard.readText(), 4_000, 'clipboard read timed out');
+            if (clipboard !== latestText) throw new Error('clipboard readback differs from the selected text');
+            clipboardReadBack = 'matched the selected text';
+          } catch (error) {
+            if (/differs/.test(error?.message ?? '')) throw error;
+            clipboardReadBack = `not permitted (${describe(error)})`;
+          }
+        }
+        if (!copied) throw new Error('document.execCommand(\'copy\') returned false');
+        const path = 'textarea selection + document.execCommand(\'copy\')';
+        record('text-copy', 'PASS', `Path used: ${path}; clipboard readBack ${clipboardReadBack}. On iOS this row records the actual iOS path/permission outcome.`, {
+          path,
+          selectedCharacters: latestText.length,
+          execCommandCopy: copied,
+          clipboardReadBack,
+        });
+      } catch (error) {
+        record('text-copy', 'FAIL', `${describe(error)}; path attempted: textarea selection + document.execCommand('copy').`);
+      }
+    }
+
+    function runFileCheck() {
+      try {
+        const file = fileInput.files?.[0];
+        if (fileInput.getAttribute('accept') !== 'application/pdf') throw new Error('input accept is not application/pdf');
+        if (!file) throw new Error('no file was selected');
+        const looksPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        if (!looksPdf || file.size < 1) throw new Error(`picked file is not a non-empty PDF (${file.name}, ${file.type}, ${file.size} bytes)`);
+        record('file-picker', 'PASS', `iOS/browser picker returned ${file.name}; ${file.size} bytes; MIME ${file.type || 'not supplied'}.`, {
+          fileName: file.name, fileSize: file.size, mimeType: file.type || null, accept: fileInput.accept,
+        });
+      } catch (error) {
+        record('file-picker', 'FAIL', describe(error));
+      }
+    }
+
+    async function runKillSwitchCheck() {
+      try {
+        const response = await withTimeout(fetch('/bff/config', {cache: 'no-store'}), 3_000, '/bff/config timed out');
+        if (!response.ok) {
+          record('kill-switch', 'PASS', `N/A — /bff/config returned HTTP ${response.status}; no kill-switch endpoint is hosted by this standalone server.`, {pdfEnabled: null, result: 'N/A'});
+          return;
+        }
+        const config = await response.json();
+        if (typeof config.pdfEnabled !== 'boolean') throw new Error('/bff/config answered without a boolean pdfEnabled');
+        record('kill-switch', 'PASS', `/bff/config answered; pdfEnabled=${config.pdfEnabled}.`, {pdfEnabled: config.pdfEnabled});
+      } catch (error) {
+        record('kill-switch', 'FAIL', describe(error));
+      }
+    }
+
+    async function fetchAssets() {
+      const [engineWasm, facadeWasm, pdf] = await Promise.all([
+        fetchBytes('/packages/pdfium-wasm/vendor/pdfium/pdfium.wasm'),
+        fetchBytes('/packages/pdfium-wasm/pkg/pdfium_wasm_bg.wasm'),
+        fetchBytes('/apps/flowdoc-app/web/public/showcase.pdf'),
+      ]);
+      return {engineWasm, facadeWasm, pdf};
+    }
+
+    async function fetchBytes(url) {
+      const response = await withTimeout(fetch(url, {cache: 'no-store'}), 30_000, `fetch timed out: ${url}`);
+      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+      return response.arrayBuffer();
+    }
+
+    async function renderInFreshWorker(assets) {
+      const workerId = ++workerSequence;
+      let worker;
+      let terminated = false;
+      let outcome;
+      try {
+        worker = new Worker('./probe-worker.mjs', {type: 'module', name: `ipad-probe-render-${workerId}`});
+        const result = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('worker render timed out after 90 seconds')), 90_000);
+          worker.onmessage = (event) => {
+            if (event.data?.type === 'ready') {
+              worker.postMessage({type: 'render', ...assets});
+              return;
+            }
+            if (event.data?.type === 'result') {
+              clearTimeout(timer);
+              if (!event.data.ok) reject(new Error(event.data.error || 'worker render failed'));
+              else resolve(event.data);
+            }
+          };
+          worker.onerror = (event) => {
+            clearTimeout(timer);
+            reject(new Error(`module worker error: ${event.message} (${event.filename}:${event.lineno})`));
+          };
+          worker.onmessageerror = () => {
+            clearTimeout(timer);
+            reject(new Error('worker message could not be deserialized'));
+          };
+        });
+        outcome = {result, workerId, terminated};
+        return outcome;
+      } finally {
+        worker?.terminate();
+        terminated = true;
+        if (outcome) outcome.terminated = terminated;
+      }
+    }
+
+    function drawAndCheckInk(bitmap, metadata) {
+      try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const context = canvas.getContext('2d', {willReadFrequently: true});
+        if (!context) throw new Error('visible canvas 2D context creation failed');
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        let nonBlank = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 3] > 0 && (pixels[i] < 250 || pixels[i + 1] < 250 || pixels[i + 2] < 250)) nonBlank++;
+        }
+        metadata.mainThreadNonBlankPixels = nonBlank;
+        metadata.inkFraction = Number((nonBlank / (canvas.width * canvas.height)).toFixed(6));
+        if (metadata.workerNonBlankPixels < 1 || nonBlank < 1) {
+          throw new Error('visible canvas is blank after drawing the transferred ImageBitmap');
+        }
+      } finally {
+        bitmap.close();
+      }
+    }
+
+    function waitForReady(worker, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('module worker ready timed out')), timeoutMs);
+        worker.onmessage = (event) => {
+          if (event.data?.type === 'ready') {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        worker.onerror = (event) => {
+          clearTimeout(timer);
+          reject(new Error(`module worker error: ${event.message} (${event.filename}:${event.lineno})`));
+        };
+      });
+    }
+
+    async function copyReport() {
+      const status = document.getElementById('report-copy-result');
+      try {
+        const value = reportElement.value;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(value);
+            status.textContent = 'JSON copied with navigator.clipboard.writeText.';
+            return;
+          } catch {
+            // HTTP LAN origins commonly require the selection fallback below.
+          }
+        }
+        reportElement.focus();
+        reportElement.select();
+        reportElement.setSelectionRange(0, value.length);
+        if (!document.execCommand('copy')) throw new Error('copy command returned false');
+        status.textContent = 'JSON copied using textarea selection + execCommand.';
+      } catch (error) {
+        status.textContent = `Copy failed (${describe(error)}); select the report manually.`;
+      }
+    }
+
+    function record(id, status, detail, extra = {}) {
+      const check = window.__ipadProbeReport.checks.find((item) => item.id === id);
+      Object.assign(check, extra, {status, detail});
+      const row = rows.get(id);
+      row.status.textContent = status;
+      row.status.className = status;
+      row.detail.textContent = detail;
+      refreshReport();
+    }
+
+    function refreshReport() {
+      const report = window.__ipadProbeReport;
+      report.updatedAt = new Date().toISOString();
+      report.summary = {
+        passed: report.checks.filter((check) => check.status === 'PASS').length,
+        failed: report.checks.filter((check) => check.status === 'FAIL').length,
+        pending: report.checks.filter((check) => check.status === 'PENDING').length,
+      };
+      reportElement.value = JSON.stringify(report, null, 2);
+      document.getElementById('overall').textContent = report.summary.failed
+        ? `${report.summary.failed} check(s) FAILED; ${report.summary.pending} pending. Physical-device verification remains required.`
+        : `${report.summary.passed} check(s) PASS; ${report.summary.pending} pending. Desktop results are not device support evidence.`;
+    }
+
+    function describe(error) {
+      return `${error?.name ?? 'Error'}: ${error?.message ?? String(error)}`;
+    }
+
+    function roundedMs(started) {
+      return Math.round((performance.now() - started) * 100) / 100;
+    }
+
+    function withTimeout(promise, ms, message) {
+      let timer;
+      return Promise.race([
+        promise.finally(() => clearTimeout(timer)),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+      ]);
+    }
+  </script>
+</body>
+</html>

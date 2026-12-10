@@ -2,13 +2,38 @@
   "intentionalChanges": [
     {
       "file": "package.json",
-      "sha256": "dbb1034d25c83a35c943478d7681ea3564b6b91bf24894126282209a76376ea1",
-      "reason": "JWT-only local onboarding: the root dev script starts the full Dex/BFF/SPA stack; no other root manifest field changes."
+      "sha256": "0b4b520941a15ceeaa61bab0d1bf73916256c2bd46364603b19120f92ee5f02b",
+      "reason": "Adds the flowdoc-pdf prebuild/pretypecheck order and pack:pdf; no new third-party dependency."
     },
     {
       "file": "packages/server/package.json",
-      "sha256": "5c3fc7f499a8370f7f6788be3c32890c1f797dff49ac5288f637b01f1d4d915a",
-      "reason": "JWT-only token CLI: expose the flowdoc-token bin for the built dist/token-cli.js; dependencies are unchanged."
+      "sha256": "54d0007f2eb133f993a0ece6b12979ef3f858d3f406ccda72945d6bc8be685d7",
+      "reason": "Merge of github/main plus PDF parse isolation: main adds the @lexical/code-core and flowdoc-canonical dependencies; the PDF work adds pdf-lib and copies pdf-parse-core.mjs into dist so the parse worker loads in production. All reviewed."
+    },
+    {
+      "file": "package-lock.json",
+      "sha256": "a3d9958357cda8bb8977a2f6e439bb3991442b1616a3524d2b80a7b95314437e",
+      "reason": "Adds the flowdoc-pdf workspace link and moves pdfium-wasm from a direct flowdoc dependency to a flowdoc-pdf dependency; no version upgrade."
+    },
+    {
+      "file": "packages/react/package.json",
+      "sha256": "8cc19b1ef54aad33789a093b205626b3f3519aebb156d0266b085ecced4e89ce",
+      "reason": "Replaces the direct pdfium-wasm dependency with flowdoc-pdf and adds prebuild/pretypecheck scripts that build flowdoc-pdf first; no editor dependency change."
+    },
+    {
+      "file": "apps/flowdoc-app/web/package.json",
+      "sha256": "004ffcb1119195bd548dd6bb5b5d20245a995b23467b1fa66e7fa30a7803d5e3",
+      "reason": "The Go showcase SPA depends on the workspace pdfium-wasm package (\"*\") so Vite can resolve the static loadModule import used by the PDF viewer. No other dependency change."
+    },
+    {
+      "file": "packages/pdfium-wasm/package.json",
+      "sha256": "ed042fc0268cde609ba7aa47b70ec7d794211231ba3ad375bd92de447bd9be84",
+      "reason": "Removes private, adds publishConfig, and explicitly lists generated pkg/... files so the nested ignore file cannot exclude the WASM binding from the tarball; no dependency change."
+    },
+    {
+      "file": "packages/pdf-viewer/package.json",
+      "sha256": "e1c1355fa021a2201d0c9fbf4034b15f12022acd5c2dfb940e0dda886935f2b2",
+      "reason": "New first-party MIT package; React peer only and the reviewed workspace pdfium-wasm dependency."
     }
   ]
 }

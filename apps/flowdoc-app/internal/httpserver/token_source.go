@@ -4,10 +4,12 @@
 // the last token minted for it, so most requests reuse a token that is
 // still fresh and only the ones near expiry pay for a signature.
 //
-// A request that names one document is different: the source verifies
-// what that document resolves to with the API's metadata endpoint and,
-// when it is a tree, signs a token carrying the canonical tree-wide
-// grant. The grant is never read from the request.
+// A request that names one document is different: standalone PDF paths first
+// consult app-DB membership, and all other document IDs resolve through the
+// API's metadata endpoint. Trees receive their canonical tree-wide grant;
+// standalone members receive the least document-narrowed role for the method
+// and path: viewer, commenter, or editor only for asset writes.
+// Neither grant is read from the request.
 
 package httpserver
 
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/appdb"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/auth"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/flowdoc"
 	"github.com/laenenai/flowdocs/apps/flowdoc-app/internal/proxy"
@@ -33,10 +36,24 @@ import (
 // minute does not count as life.
 const apiTokenReuseWindow = 60 * time.Second
 
-// documentAPIPath matches the SPA's document-addressed API calls, the
-// only ones that need a tree grant. The captured segment is validated
-// as a UUID before any upstream call.
+// documentAPIPath matches the SPA's document-addressed API calls. The
+// captured segment is validated as a UUID before any upstream call.
 var documentAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)(?:/|$)`)
+
+// standalonePdfAPIPath is the only non-tree subtree whose authorization is
+// backed by the app DB. Collections, document roots, moves, and tree routes
+// never enter this fallback.
+var standalonePdfAPIPath = regexp.MustCompile(`^/api/documents/([^/]+)/(?:assets|comments|annotations)(?:/|$)`)
+
+var standaloneAssetsAPIPath = regexp.MustCompile(`^/api/documents/[^/]+/assets(?:/|$)`)
+var standaloneAssetAnnotationsAPIPath = regexp.MustCompile(`^/api/documents/[^/]+/assets/[^/]+/annotations(?:/|$)`)
+
+// commentsEventsPath matches the comments SSE stream — the one
+// document-addressed read that needs no verified tree, because the
+// stream carries only change signals and the server's own document
+// access check decides the rest. The captured segment is validated as
+// a UUID before anything is signed.
+var commentsEventsPath = regexp.MustCompile(`^/api/documents/([^/]+)/comments/events$`)
 
 // maxEventTreeDocuments mirrors the server's eight-grant limit. A tab stream
 // names every subscription in one request, so the BFF verifies each document
@@ -57,21 +74,29 @@ const maxContentEventDocuments = 50
 //
 // The token rules:
 //
-//   - a request whose path addresses one document (/api/documents/<uuid>
-//     or a descendant) is checked against the metadata API first. It is
-//     minted only when the document resolves to a verified tree and the
-//     authorizer grants it; the token carries a tree-wide grant for that
-//     tree and its doc remains the requested document, so a section
-//     content id works. A missing document answers 404, a non-tree or a
-//     refused grant answers 403, and a metadata outage answers 502 — no
-//     token is minted in any of those cases. Document-addressed tokens
-//     are not cached, because their grant is per tree.
+//   - an asset/comment/annotation path first looks up its document and the
+//     session person's membership in the app DB. An existing standalone PDF
+//     mints locally: GET/HEAD carries viewer, comment/annotation mutations
+//     commenter, and other asset mutations editor (the least write role).
+//     A non-member gets 404 without an upstream metadata call. A local
+//     store outage answers 502. A missing PDF row falls through to tree
+//     metadata, so trees and tree content documents keep their grants and
+//     unknown IDs keep their 404 behavior.
+//   - every other document-addressed path is checked against the metadata
+//     API and minted only for a verified, authorized tree. A refused grant
+//     answers 403 and an outage 502. Document-addressed tokens are never
+//     cached because their grant is resource-specific.
 //   - a tab stream (/api/events?documents=<uuid>,...) or the preview
 //     wake-up stream (/api/content-events?documents=<uuid>,...) verifies
 //     every named document the same way and mints one token carrying an
 //     independent tree-wide grant per resolved tree, up to eight for the
 //     tab stream and fifty for preview wake-ups. Any bad document refuses
 //     the whole stream. These tokens are never cached.
+//   - the comments stream (/api/documents/<uuid>/comments/events) checks
+//     standalone membership locally before any mint: members get viewer and
+//     non-members 404. Without a PDF row it keeps the legacy behavior and
+//     skips tree verification, minting a viewer narrowed to the document.
+//     Like other document-addressed tokens it is never cached.
 //   - every other request reuses the session's cached token while it
 //     outlives the reuse window; otherwise it signs a bucket-wide token
 //     — the configured demo bucket, no prefix boundary, the configured
@@ -85,7 +110,7 @@ const maxContentEventDocuments = 50
 //     proxy answers 401 and the upstream is never contacted.
 //   - a signing failure is returned as-is — the browser is not
 //     anonymous, so the proxy answers 500 instead.
-func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, cookieName, bucket, role string, now func() time.Time) proxy.TokenSource {
+func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker flowdoc.TreeMetadataChecker, authorizer auth.TreeAuthorizer, pdfStore appdb.PdfDocumentStore, cookieName, bucket, role string, now func() time.Time) proxy.TokenSource {
 	// The same default the configuration and the collaboration
 	// endpoint own: an empty name must not silently disable session
 	// lookup. Resolved here, exactly once, before the closure exists:
@@ -111,6 +136,30 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 					limit = maxContentEventDocuments
 				}
 				return mintEventToken(ctx, issuer, checker, authorizer, sess.Identity, bucket, role, documentIDs, limit)
+			}
+		}
+
+		// The comments stream keeps its legacy no-tree-verification path
+		// for non-PDF documents, but an existing PDF first requires the
+		// same local membership as every other standalone comment path.
+		if documentID := commentsEventsDocumentID(r.URL.Path); documentID != "" {
+			access, err := localPdfDocumentAccess(ctx, pdfStore, sess.Identity, documentID)
+			if err != nil {
+				return "", err
+			}
+			if access.DocumentExists {
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.URL.Path, http.MethodGet, access.Member)
+			}
+			return mintCommentsEventsToken(issuer, sess.Identity, bucket, documentID)
+		}
+
+		if documentID := standalonePdfDocumentID(r.URL.Path); documentID != "" {
+			access, err := localPdfDocumentAccess(ctx, pdfStore, sess.Identity, documentID)
+			if err != nil {
+				return "", err
+			}
+			if access.DocumentExists {
+				return mintStandalonePdfToken(issuer, sess.Identity, bucket, documentID, r.URL.Path, r.Method, access.Member)
 			}
 		}
 
@@ -154,6 +203,28 @@ func NewSessionTokenSource(sessions session.Store, issuer *token.Issuer, checker
 // document: the ordinary token lets the upstream answer its own 404.
 func documentAPIID(path string) string {
 	match := documentAPIPath.FindStringSubmatch(path)
+	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
+		return ""
+	}
+	return match[1]
+}
+
+// standalonePdfDocumentID returns a valid document id only for the standalone
+// asset/comment/annotation subtrees eligible for app-DB authorization.
+func standalonePdfDocumentID(path string) string {
+	match := standalonePdfAPIPath.FindStringSubmatch(path)
+	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
+		return ""
+	}
+	return match[1]
+}
+
+// commentsEventsDocumentID returns the UUID of a comments stream path,
+// or "" for every other path. A malformed segment is treated like
+// documentAPIID treats it: no special case, so the ordinary token lets
+// the upstream answer its own 404.
+func commentsEventsDocumentID(path string) string {
+	match := commentsEventsPath.FindStringSubmatch(path)
 	if len(match) != 2 || !flowdoc.ValidDocumentID(match[1]) {
 		return ""
 	}
@@ -247,6 +318,73 @@ func mintEventToken(ctx context.Context, issuer *token.Issuer, checker flowdoc.T
 	})
 	if err != nil {
 		return "", fmt.Errorf("mint events api token: %w", err)
+	}
+	return minted, nil
+}
+
+// localPdfDocumentAccess distinguishes an absent PDF row (which may be a
+// tree/content document) from an existing PDF without the caller's membership.
+func localPdfDocumentAccess(ctx context.Context, store appdb.PdfDocumentStore, identity token.Identity, documentID string) (appdb.PdfDocumentAccess, error) {
+	if store == nil {
+		return appdb.PdfDocumentAccess{}, nil
+	}
+	access, err := store.GetPdfDocumentAccess(ctx, documentID, personFromSession(session.Session{Identity: identity}).ID)
+	if err != nil {
+		return appdb.PdfDocumentAccess{}, fmt.Errorf("lookup standalone pdf document access: %w: %w", proxy.ErrUpstream, err)
+	}
+	return access, nil
+}
+
+// mintStandalonePdfToken narrows the token to this document and the least role
+// its method and path need. Existing PDFs hidden from non-members use the
+// same 404 as unknown documents, so the local membership check is not an oracle.
+func mintStandalonePdfToken(issuer *token.Issuer, identity token.Identity, bucket, documentID, path, method string, member bool) (string, error) {
+	if !member {
+		return "", fmt.Errorf("standalone pdf document: %w", proxy.ErrNotFound)
+	}
+	var role string
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		role = token.RoleViewer
+	case http.MethodPost, http.MethodPatch, http.MethodDelete:
+		switch {
+		case standaloneAssetAnnotationsAPIPath.MatchString(path):
+			role = token.RoleCommenter
+		case standaloneAssetsAPIPath.MatchString(path):
+			// Editor is the least role carrying the Node API's write
+			// capability, required for asset upload and deletion.
+			role = token.RoleEditor
+		default:
+			role = token.RoleCommenter
+		}
+	default:
+		return "", fmt.Errorf("standalone pdf document method: %w", proxy.ErrForbidden)
+	}
+	minted, _, err := issuer.Sign(identity, token.Scope{
+		Bucket: bucket, Prefix: "", Role: role, DocumentID: documentID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint standalone pdf api token: %w", err)
+	}
+	return minted, nil
+}
+
+// mintCommentsEventsToken mints the comments stream's read credential:
+// the configured bucket, no prefix boundary, the viewer role — the
+// least role the server accepts for the stream's read check — narrowed
+// to the one document whose comment changes the stream reports. No
+// tree is verified and no grant is carried: the token reaches no
+// document but its own, and the stream itself never carries comment
+// bodies. Like every document-addressed token it is never cached.
+func mintCommentsEventsToken(issuer *token.Issuer, identity token.Identity, bucket, documentID string) (string, error) {
+	minted, _, err := issuer.Sign(identity, token.Scope{
+		Bucket:     bucket,
+		Prefix:     "",
+		Role:       token.RoleViewer,
+		DocumentID: documentID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("mint comments api token: %w", err)
 	}
 	return minted, nil
 }

@@ -15,12 +15,14 @@ import type {
  */
 export type CommentsValidationOptions = {
   assetIds: Set<string>;
+  annotations?: ReadonlyMap<string, {assetId: string; page: number}>;
   limits: FlowdocLimits;
 };
 
 /** Id translation tables plus the reply-id generator used on import. */
 export type CommentRemapMaps = {
   assetIds: Map<string, string>;
+  annotationIds?: ReadonlyMap<string, string>;
   threadIds: Map<string, string>;
   generateId: () => string;
 };
@@ -203,6 +205,7 @@ function validateAnchor(
   value: unknown,
   field: string,
   assetIds: Set<string>,
+  annotations: CommentsValidationOptions['annotations'],
 ): FlowdocCommentAnchor {
   if (!isObject(value)) {
     throw invalidComments(`${field} must be an object`);
@@ -229,7 +232,44 @@ function validateAnchor(
       y: requireCoordinate(value.y, `${field}.y`),
     };
   }
-  throw invalidComments(`${field}.kind must be 'text' or 'image'`);
+  if (kind === 'pdf') {
+    requireExactKeys(value, field, ['kind', 'assetId', 'annotationId', 'page']);
+    if (typeof value.assetId !== 'string' || !UUID_RE.test(value.assetId)) {
+      throw invalidComments(`${field}.assetId must be a UUID`);
+    }
+    if (!assetIds.has(value.assetId)) {
+      throw invalidComments(`${field} references missing asset '${value.assetId}'`);
+    }
+    if (typeof value.annotationId !== 'string' || !ID_RE.test(value.annotationId)) {
+      throw invalidComments(`${field}.annotationId must match ${ID_RE}`);
+    }
+    if (
+      typeof value.page !== 'number' ||
+      !Number.isInteger(value.page) ||
+      value.page < 0 ||
+      value.page > 2_147_483_647
+    ) {
+      throw invalidComments(`${field}.page must be a non-negative integer`);
+    }
+    const annotation = annotations?.get(value.annotationId);
+    if (annotation === undefined) {
+      throw invalidComments(
+        `${field} references annotation '${value.annotationId}' missing from annotations.json`,
+      );
+    }
+    if (annotation.assetId !== value.assetId || annotation.page !== value.page) {
+      throw invalidComments(
+        `${field} does not match the asset and page of annotation '${value.annotationId}'`,
+      );
+    }
+    return {
+      kind: 'pdf',
+      assetId: value.assetId,
+      annotationId: value.annotationId,
+      page: value.page,
+    };
+  }
+  throw invalidComments(`${field}.kind must be 'text', 'image', or 'pdf'`);
 }
 
 function validateReply(
@@ -293,7 +333,12 @@ function validateThread(
       allowLineBreaks: true,
     }),
     author: validateAuthor(value.author, `${field}.author`),
-    anchor: validateAnchor(value.anchor, `${field}.anchor`, options.assetIds),
+    anchor: validateAnchor(
+      value.anchor,
+      `${field}.anchor`,
+      options.assetIds,
+      options.annotations,
+    ),
     resolved: requireBoolean(value.resolved, `${field}.resolved`),
     createdAt: requireTimestamp(value.createdAt, `${field}.createdAt`),
     updatedAt: requireTimestamp(value.updatedAt, `${field}.updatedAt`),
@@ -392,11 +437,32 @@ export function remapComments(
       anchor:
         thread.anchor.kind === 'image'
           ? remapImageAnchor(thread.anchor, maps.assetIds)
-          : {kind: 'text' as const},
+          : thread.anchor.kind === 'pdf'
+            ? remapPdfAnchor(thread.anchor, maps)
+            : {kind: 'text' as const},
       replies,
     };
   });
   return {threads};
+}
+
+function remapPdfAnchor(
+  anchor: Extract<FlowdocCommentAnchor, {kind: 'pdf'}>,
+  maps: CommentRemapMaps,
+): FlowdocCommentAnchor {
+  const assetId = maps.assetIds.get(anchor.assetId);
+  const annotationId = maps.annotationIds?.get(anchor.annotationId);
+  if (assetId === undefined || annotationId === undefined) {
+    throw invalidComments(
+      `PDF anchor '${anchor.annotationId}' has no complete asset/annotation remapping`,
+    );
+  }
+  return {
+    kind: 'pdf',
+    assetId,
+    annotationId,
+    page: anchor.page,
+  };
 }
 
 function remapImageAnchor(

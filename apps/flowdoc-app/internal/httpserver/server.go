@@ -55,6 +55,8 @@ type Deps struct {
 	APITokens proxy.TokenSource
 	// AppStore owns people, document membership, and command data.
 	AppStore appdb.Store
+	// PdfStore owns standalone PDF metadata and authorization.
+	PdfStore appdb.PdfDocumentStore
 	// Web serves the SPA's static build.
 	Web http.Handler
 }
@@ -70,6 +72,9 @@ type Deps struct {
 //	GET  /bff/callback            finish the OIDC flow
 //	POST /bff/logout              end the session
 //	GET  /bff/collab-token         the collaboration ticket
+//	POST /bff/pdf-documents        create a standalone PDF document
+//	GET  /bff/pdf-documents        list the caller's standalone PDFs
+//	POST /api/csp-report           unauthenticated CSP report intake
 //	/api/                          the FlowDoc API, through the proxy
 //	/                              the SPA
 //
@@ -98,8 +103,9 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	// listens and which bucket the demo grants.
 	mux.HandleFunc("GET /bff/config", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, bffConfig{
-			CollabURL: cfg.CollabURL,
-			Bucket:    cfg.DemoBucket,
+			CollabURL:  cfg.CollabURL,
+			Bucket:     cfg.DemoBucket,
+			PDFEnabled: cfg.PDFEnabled,
 		})
 	})
 
@@ -159,18 +165,39 @@ func New(cfg config.Config, deps Deps) http.Handler {
 	mux.Handle("DELETE /bff/documents/{id}/members/{personId}", memberRoute(members.Remove))
 	mux.Handle("GET /bff/documents/{id}/mentions", memberRoute(members.Mentions))
 
+	pdfDocuments := newPdfDocumentsHandler(deps.Sessions, cfg.CookieName, deps.APITokens, deps.PdfStore, cfg.APIUpstream, nil)
+	pdfRoute := pdfDocuments
+	if deps.Sessions == nil || deps.APITokens == nil || deps.PdfStore == nil {
+		pdfRoute = unavailable("pdf documents store")
+	}
+	mux.Handle("/bff/pdf-documents", pdfRoute)
+
+	// Browser CSP reports bypass the session proxy. The exact path takes
+	// precedence over /api/ (Go 1.22 ServeMux), and the handler itself rejects
+	// every non-POST method without consulting a session.
+	mux.Handle("/api/csp-report", newCSPReportHandler(cfg.APIUpstream))
+
 	// The SPA's REST traffic, through the proxy; then the SPA itself.
 	mux.Handle("/api/", orUnavailable(deps.APIProxy, "api proxy"))
 	mux.Handle("/", orUnavailable(deps.Web, "spa"))
 
-	return mux
+	// The security headers wrap the whole mux, so every BFF answer —
+	// the SPA, /healthz, the JWKS, the /bff family, and the proxied
+	// /api per the ownership split documented on withSecurityHeaders —
+	// carries the PDF-safe policy.
+	return withSecurityHeaders(mux, SecurityHeadersConfig{
+		CSPConnectSrc: cfg.CSPConnectSrc,
+		CSPReportOnly: cfg.CSPReportOnly,
+		HSTS:          cfg.HSTS,
+	})
 }
 
 // bffConfig is the /bff/config wire shape: where the SPA finds the
 // collaboration server, and which bucket the demo grants it.
 type bffConfig struct {
-	CollabURL string `json:"collabUrl"`
-	Bucket    string `json:"bucket"`
+	CollabURL  string `json:"collabUrl"`
+	Bucket     string `json:"bucket"`
+	PDFEnabled bool   `json:"pdfEnabled"`
 }
 
 // writeJSON marshals v and writes it as one JSON body, so even a

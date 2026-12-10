@@ -269,7 +269,9 @@ describe('parseManifest', () => {
   });
 
   it('rejects each missing required key', () => {
-    for (const key of Object.keys(makeManifest())) {
+    for (const key of Object.keys(makeManifest()).filter(
+      (key) => key !== 'annotations', // optional for legacy v1 compatibility
+    )) {
       const bytes = Buffer.from(
         JSON.stringify(omit(makeManifest(), key)),
         'utf8',

@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- Task 9 probe page: spawns the dedicated module worker (probe.mjs), waits
+     for its result, draws the transferred ImageBitmap into the visible
+     canvas, reads that canvas back with getImageData, and exposes the result
+     as window.__probeResult for probe.spec.ts. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF worker rendering probe</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+  canvas { width: 512px; max-width: 100%; height: auto; border: 1px solid #ccc; }
+  .ok { color: #0a7d28; }
+  .fail { color: #b00020; }
+  pre { white-space: pre-wrap; background: #f5f5f5; padding: 1rem; }
+</style>
+</head>
+<body>
+<h1>PDF worker rendering probe</h1>
+<p id="status">starting dedicated worker&hellip;</p>
+<canvas id="tile" width="512" height="512" aria-label="Rendered PDF tile"></canvas>
+<pre id="report"></pre>
+<script>
+  'use strict';
+  // Contract with probe.spec.ts: assigned exactly once, when the worker
+  // posts its result and the page has drawn and read back the transferred
+  // bitmap. Capability flags in the success path come from the worker.
+  window.__probeResult = undefined;
+
+  const status = document.getElementById('status');
+  const report = document.getElementById('report');
+  const tileCanvas = document.getElementById('tile');
+  const TILE_DEVICE_PX = 512;
+  let worker;
+
+  try {
+    worker = new Worker('probe.mjs', {type: 'module'});
+  } catch (error) {
+    finish({
+      ok: false,
+      ms: 0,
+      error: `module workers are unavailable: ${error?.message ?? error}`,
+      tile: null,
+      timings: {},
+      supports: null,
+      userAgent: navigator.userAgent,
+      workerAvailable: false,
+      bitmapDrawn: false,
+      pageReadback: null,
+    });
+  }
+
+  function finish(result) {
+    if (window.__probeResult !== undefined) return; // First result wins.
+    window.__probeResult = result;
+    status.textContent = result.ok
+      ? `rendered in a worker in ${result.ms} ms`
+      : `probe failed: ${result.error}`;
+    status.className = result.ok ? 'ok' : 'fail';
+    report.textContent = JSON.stringify(result, null, 2);
+  }
+
+  if (worker) {
+    worker.onmessage = (event) => {
+      const {bitmap, ...result} = event.data;
+
+      if (!bitmap) {
+        result.bitmapDrawn = false;
+        result.pageReadback = null;
+        finish(result);
+        return;
+      }
+
+      try {
+        const context = tileCanvas.getContext('2d', {willReadFrequently: true});
+        context.clearRect(0, 0, TILE_DEVICE_PX, TILE_DEVICE_PX);
+        context.drawImage(bitmap, 0, 0);
+
+        const data = context.getImageData(0, 0, TILE_DEVICE_PX, TILE_DEVICE_PX).data;
+        let nonWhitePixels = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) nonWhitePixels++;
+        }
+        const totalPixels = TILE_DEVICE_PX * TILE_DEVICE_PX;
+
+        result.bitmapDrawn = true;
+        result.pageReadback = {
+          width: TILE_DEVICE_PX,
+          height: TILE_DEVICE_PX,
+          bytes: data.length,
+          nonWhitePixels,
+          inkFraction: Number((nonWhitePixels / totalPixels).toFixed(6)),
+        };
+      } catch (error) {
+        result.ok = false;
+        result.error = `page readback failed: ${error?.message ?? error}`;
+        result.bitmapDrawn = false;
+        result.pageReadback = null;
+      } finally {
+        bitmap.close();
+      }
+
+      finish(result);
+    };
+
+    worker.onerror = (event) => {
+      finish({
+        ok: false,
+        ms: 0,
+        error: `worker failed to start: ${event.message} (${event.filename}:${event.lineno})`,
+        tile: null,
+        timings: {},
+        supports: null,
+        userAgent: navigator.userAgent,
+        workerAvailable: false,
+        bitmapDrawn: false,
+        pageReadback: null,
+      });
+    };
+
+    worker.onmessageerror = (event) => {
+      finish({
+        ok: false,
+        ms: 0,
+        error: `worker posted an unserializable message: ${JSON.stringify(event.data)}`,
+        tile: null,
+        timings: {},
+        supports: null,
+        userAgent: navigator.userAgent,
+        workerAvailable: false,
+        bitmapDrawn: false,
+        pageReadback: null,
+      });
+    };
+  }
+</script>
+</body>
+</html>

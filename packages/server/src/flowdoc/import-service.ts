@@ -11,6 +11,7 @@ import {
   pool,
 } from '../db.js';
 import {insertVersionAt} from '../history-db.js';
+import {insertImportedPdfAnnotations} from '../pdf-annotations-db.js';
 import type {Actor} from '../auth-types.js';
 import {createYStateFromJSON} from '../seed.js';
 import {addressOf, HttpError, type DocumentSummary} from '../types.js';
@@ -333,12 +334,21 @@ export async function importFlowdoc(
       createdAssetIds.push(asset.newId);
     }
 
-    // 9. Comments (absent for the content profile).
+    // 9. Annotations precede comments: the remapped PDF anchors refer to
+    //    these fresh ids. Content archives have neither section.
+    if (plan.annotations !== null && plan.annotations.annotations.length > 0) {
+      await insertImportedPdfAnnotations(
+        plan.documentId,
+        plan.annotations.annotations,
+      );
+    }
+
+    // 10. Comments (absent for the content profile).
     if (plan.comments !== null) {
       await insertImportedCommentThreads(plan.documentId, plan.comments.threads);
     }
 
-    // 10. History: archived versions keep their timestamps (a future one is
+    // 11. History: archived versions keep their timestamps (a future one is
     //     clamped to now), and the final version always equals the current
     //     document. Skipping history inserts only that final version.
     const warnings = [...plan.warnings];
