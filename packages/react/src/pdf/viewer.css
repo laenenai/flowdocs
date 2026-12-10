@@ -674,3 +674,163 @@
   inset: -6px;
   border-radius: 50%;
 }
+
+.lce-pdf-comments-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lce-pdf-comments-count {
+  min-width: 16px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #e0e7ff;
+  color: #3730a3;
+  font:
+    650 10px/1.4 ui-monospace,
+    SFMono-Regular,
+    monospace;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.lce-pdf-comments-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lce-pdf-comments-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.lce-pdf-thread-panel .lce-pdf-comments-filter {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  color: #6b7280;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.lce-pdf-thread-panel .lce-pdf-comments-filter input {
+  margin: 0;
+}
+
+.lce-pdf-comment-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lce-pdf-comment-list-section h3 {
+  margin: 0;
+  color: #6b7280;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lce-pdf-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lce-pdf-comment-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #111827;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lce-pdf-comment-row:hover {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+}
+
+.lce-pdf-comment-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lce-pdf-comment-page {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #e0e7ff;
+  color: #3730a3;
+  font:
+    650 10px/1.4 ui-monospace,
+    SFMono-Regular,
+    monospace;
+}
+
+.lce-pdf-comment-author {
+  overflow: hidden;
+  color: #374151;
+  font-size: 11px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lce-pdf-comment-resolved {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.lce-pdf-comment-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #111827;
+  font-size: 12px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.lce-pdf-comment-replies {
+  color: #6b7280;
+  font-size: 10px;
+}
+
+.lce-pdf-comment-empty {
+  margin: 0;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+.lce-pdf-thread-pin[data-active='true'] {
+  background: #312e81;
+  box-shadow:
+    0 0 0 2px #ffffff,
+    0 0 0 5px rgb(79 70 229 / 0.35),
+    0 2px 6px rgb(15 23 42 / 0.3);
+}

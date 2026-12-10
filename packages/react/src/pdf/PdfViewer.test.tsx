@@ -100,6 +100,27 @@ function seedAnnotation(overrides: Partial<PdfAnnotation> = {}): PdfAnnotation {
   };
 }
 
+function seedThread(overrides: Partial<PdfCommentThread> = {}): PdfCommentThread {
+  return {
+    id: 'thread-1',
+    documentId: 'document-1',
+    quote: '',
+    body: 'A review comment',
+    author: {id: 'author-1', name: 'Ada'},
+    anchor: {
+      kind: 'pdf',
+      assetId: source.assetId,
+      annotationId: 'annotation-1',
+      page: 0,
+    },
+    resolved: false,
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    replies: [],
+    ...overrides,
+  };
+}
+
 function textChars(text: string): PdfTextChar[] {
   return Array.from(text).map((symbol, index) => ({
     unicode: symbol.codePointAt(0)!,
@@ -133,6 +154,8 @@ function renderViewer({
   annotations,
   canAnnotate,
   onCreateThread,
+  onOpenThread,
+  threads = [],
   viewerSource = source,
 }: {
   renderer?: PdfRenderer;
@@ -145,6 +168,8 @@ function renderViewer({
   annotations?: PdfAnnotationsAdapter;
   canAnnotate?: boolean;
   onCreateThread?: PdfViewerProps['onCreateThread'];
+  onOpenThread?: PdfViewerProps['onOpenThread'];
+  threads?: PdfCommentThread[];
   viewerSource?: PdfViewerSource;
 }): ReturnType<typeof render> {
   return render(
@@ -156,10 +181,12 @@ function renderViewer({
       onClose={onClose}
       onCreateThread={onCreateThread}
       onError={onError}
+      onOpenThread={onOpenThread}
       onPageChange={onPageChange}
       onSelectionChange={onSelectionChange}
       renderer={renderer}
       source={viewerSource}
+      threads={threads}
     />,
   );
 }
@@ -395,6 +422,131 @@ describe('PdfViewer', () => {
 
     expect(await screen.findByText('2 / 3')).toBeTruthy();
     expect(onPageChange).toHaveBeenLastCalledWith(2);
+  });
+
+  it('lists every thread in the document and jumps to the clicked comment', async () => {
+    const annotations = fakeAnnotations([
+      seedAnnotation({id: 'annotation-1', page: 0}),
+      seedAnnotation({id: 'annotation-2', page: 1}),
+    ]);
+    const threads = [
+      seedThread({
+        id: 'thread-1',
+        body: 'First page note',
+        anchor: {
+          kind: 'pdf',
+          assetId: source.assetId,
+          annotationId: 'annotation-1',
+          page: 0,
+        },
+      }),
+      seedThread({
+        id: 'thread-2',
+        body: 'Second page note',
+        anchor: {
+          kind: 'pdf',
+          assetId: source.assetId,
+          annotationId: 'annotation-2',
+          page: 1,
+        },
+      }),
+    ];
+    const onOpenThread = vi.fn();
+    renderViewer({annotations, canAnnotate: true, onOpenThread, threads});
+
+    const list = await screen.findByLabelText('All comments');
+    expect(list.textContent).toContain('First page note');
+    expect(list.textContent).toContain('Second page note');
+
+    fireEvent.click(
+      screen.getByRole('button', {name: /Page 2.*Second page note/i}),
+    );
+
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    expect(onOpenThread).toHaveBeenCalledWith('thread-2');
+    expect(
+      document.querySelector('[data-pdf-thread-panel="thread-2"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-pdf-thread-pin][data-active="true"]',
+      ),
+    ).not.toBeNull();
+    // The selected thread is in the detail block, not repeated in the list.
+    expect(screen.getByLabelText('All comments').textContent).not.toContain(
+      'Second page note',
+    );
+  });
+
+  it('hides the comments rail from the toolbar and reopens it from a pin', async () => {
+    const annotations = fakeAnnotations([seedAnnotation({id: 'annotation-1'})]);
+    const threads = [seedThread({id: 'thread-1', body: 'Review note'})];
+    renderViewer({annotations, canAnnotate: true, threads});
+
+    expect(await screen.findByLabelText('All comments')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: 'Toggle comments'}));
+    expect(screen.queryByLabelText('All comments')).toBeNull();
+
+    fireEvent.click(document.querySelector('[data-pdf-thread-pin]')!);
+    expect(await screen.findByLabelText('All comments')).toBeTruthy();
+    expect(document.querySelector('[data-pdf-thread-panel="thread-1"]')).not.toBeNull();
+  });
+
+  it('hides resolved comments from the document list on request', async () => {
+    const annotations = fakeAnnotations([
+      seedAnnotation({id: 'annotation-1', page: 0}),
+      seedAnnotation({id: 'annotation-2', page: 0}),
+    ]);
+    const threads = [
+      seedThread({id: 'thread-1', body: 'Open note'}),
+      seedThread({
+        id: 'thread-2',
+        body: 'Resolved note',
+        resolved: true,
+        anchor: {
+          kind: 'pdf',
+          assetId: source.assetId,
+          annotationId: 'annotation-2',
+          page: 0,
+        },
+      }),
+    ];
+    renderViewer({annotations, canAnnotate: true, threads});
+
+    const list = await screen.findByLabelText('All comments');
+    expect(list.textContent).toContain('Resolved note');
+
+    fireEvent.click(screen.getByLabelText('Hide resolved comments'));
+    expect(list.textContent).not.toContain('Resolved note');
+    expect(list.textContent).toContain('Open note');
+  });
+
+  it('jumps to the page of a thread whose annotation was deleted', async () => {
+    const annotations = fakeAnnotations();
+    const threads = [
+      seedThread({
+        id: 'orphan-1',
+        body: 'Orphaned note',
+        anchor: {
+          kind: 'pdf',
+          assetId: source.assetId,
+          annotationId: 'deleted-annotation',
+          page: 1,
+        },
+      }),
+    ];
+    const onOpenThread = vi.fn();
+    renderViewer({annotations, canAnnotate: true, onOpenThread, threads});
+
+    fireEvent.click(
+      await screen.findByRole('button', {name: /Page 2.*Orphaned note/i}),
+    );
+
+    expect(await screen.findByText('2 / 3')).toBeTruthy();
+    expect(onOpenThread).toHaveBeenCalledWith('orphan-1');
+    expect(
+      await screen.findByText(/annotation was deleted/i),
+    ).toBeTruthy();
   });
 
   it('clamps the initial page to the document length', async () => {

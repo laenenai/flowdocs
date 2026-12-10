@@ -346,21 +346,35 @@ describe('PDF comment threads', () => {
     });
 
     await openThread('thread-one');
-    expect(await screen.findByText('First quote')).toBeTruthy();
-    expect(screen.getByText('First body')).toBeTruthy();
-    expect(screen.getByText('First thread reply')).toBeTruthy();
-    expect(screen.queryByText('Second quote')).toBeNull();
-    expect(screen.queryByText('Second body')).toBeNull();
-    expect(screen.queryByText('Second thread reply')).toBeNull();
+    const first = await waitFor(() => {
+      const panel = document.querySelector(
+        '[data-pdf-thread-panel="thread-one"]',
+      );
+      expect(panel).not.toBeNull();
+      return panel!;
+    });
+    expect(first.textContent).toContain('First quote');
+    expect(first.textContent).toContain('First body');
+    expect(first.textContent).toContain('First thread reply');
+    expect(
+      document.querySelector('[data-pdf-thread-panel="thread-two"]'),
+    ).toBeNull();
     expect(onOpenThread).toHaveBeenLastCalledWith('thread-one');
 
     await openThread('thread-two');
-    expect(await screen.findByText('Second quote')).toBeTruthy();
-    expect(screen.getByText('Second body')).toBeTruthy();
-    expect(screen.getByText('Second thread reply')).toBeTruthy();
-    expect(screen.queryByText('First quote')).toBeNull();
-    expect(screen.queryByText('First body')).toBeNull();
-    expect(screen.queryByText('First thread reply')).toBeNull();
+    const second = await waitFor(() => {
+      const panel = document.querySelector(
+        '[data-pdf-thread-panel="thread-two"]',
+      );
+      expect(panel).not.toBeNull();
+      return panel!;
+    });
+    expect(second.textContent).toContain('Second quote');
+    expect(second.textContent).toContain('Second body');
+    expect(second.textContent).toContain('Second thread reply');
+    expect(
+      document.querySelector('[data-pdf-thread-panel="thread-one"]'),
+    ).toBeNull();
     expect(onOpenThread).toHaveBeenLastCalledWith('thread-two');
   });
 

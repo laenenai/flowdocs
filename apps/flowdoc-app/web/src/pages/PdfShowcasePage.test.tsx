@@ -453,15 +453,13 @@ describe('PdfShowcasePage', () => {
     },
   );
 
-  it('refetches on focus, closes the open viewer, clears selection, and revokes thumbnails', async () => {
+  it('refetches on focus, closes the open viewer, and revokes thumbnails', async () => {
     commentsListMock.mockResolvedValue([pdfThread]);
     renderShowcase(`/pdf/${DOCUMENT_ID}`);
     await uploadPdf();
     fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
     expect(await screen.findByRole('region', { name: 'PDF viewer' })).toBeTruthy();
     await waitFor(() => expect(currentViewerProps().threads).toHaveLength(1));
-    act(() => currentViewerProps().onOpenThread?.('thread-1'));
-    expect(screen.getByRole('complementary', { name: 'Selected thread' })).toBeTruthy();
 
     getAppConfigMock.mockResolvedValue({
       collabUrl: 'ws://collab.test',
@@ -475,7 +473,6 @@ describe('PdfShowcasePage', () => {
       expect.stringContaining('PDF support is disabled'),
     );
     expect(screen.queryByRole('region', { name: 'PDF viewer' })).toBeNull();
-    expect(screen.queryByRole('complementary', { name: 'Selected thread' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Open PDF/ })).toBeNull();
     expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:showcase-thumbnail');
     expect(getAppConfigMock).toHaveBeenCalledTimes(2);
@@ -668,7 +665,7 @@ describe('PdfShowcasePage', () => {
     expect(file.type).toBe('application/pdf');
   });
 
-  it('shows the opened thread in the host panel and switches the selection', async () => {
+  it('hands every document thread to the viewer without a duplicate host panel', async () => {
     commentsListMock.mockResolvedValue([
       {
         ...pdfThread,
@@ -691,22 +688,17 @@ describe('PdfShowcasePage', () => {
     await uploadPdf();
     fireEvent.click(screen.getByRole('button', { name: 'Open PDF 1' }));
     await screen.findByRole('region', { name: 'PDF viewer' });
+
     await waitFor(() => expect(currentViewerProps().threads).toHaveLength(2));
-
-    act(() => currentViewerProps().onOpenThread?.('thread-1'));
-    let panel = screen.getByRole('complementary', { name: 'Selected thread' });
-    expect(panel.textContent).toContain('First quoted passage');
-    expect(panel.textContent).toContain('First review comment');
-    expect(panel.textContent).toContain('Ada');
-    expect(panel.textContent).toContain('Unresolved');
-
-    act(() => currentViewerProps().onOpenThread?.('thread-2'));
-    panel = screen.getByRole('complementary', { name: 'Selected thread' });
-    expect(panel.textContent).toContain('Second quoted passage');
-    expect(panel.textContent).toContain('Second review comment');
-    expect(panel.textContent).toContain('Grace');
-    expect(panel.textContent).toContain('Resolved');
-    expect(panel.textContent).not.toContain('First review comment');
+    expect(currentViewerProps().threads?.map((thread) => thread.id)).toEqual([
+      'thread-1',
+      'thread-2',
+    ]);
+    // The viewer owns the document-wide list and selected thread; a second
+    // floating panel would cover it and duplicate the same content.
+    expect(
+      screen.queryByRole('complementary', { name: 'Selected thread' }),
+    ).toBeNull();
   });
 
   it('passes only the open asset’s threads to each viewer', async () => {

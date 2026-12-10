@@ -87,14 +87,12 @@ export function PdfShowcasePage() {
   const mounted = useRef(true);
   const [viewerAsset, setViewerAsset] = useState<AssetSummary | null>(null);
   const [threads, setThreads] = useState<PdfCommentThread[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [commentsError, setCommentsError] = useState<string | null>(null);
   const [viewerError, setViewerError] = useState<Error | null>(null);
 
   const documentTitle =
     documents?.find((document) => document.id === documentId)?.title ?? 'PDF review';
   const canAnnotate = user !== null;
-  const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
   const author = useMemo<CommentAuthor>(
     () => ({
       id: user?.id ?? user?.name ?? 'anonymous',
@@ -156,7 +154,6 @@ export function PdfShowcasePage() {
     if (pdfEnabled) return;
     setViewerAsset(null);
     setThreads([]);
-    setActiveThreadId(null);
     setViewerError(null);
     setCommentsError(null);
     clearThumbnails();
@@ -442,13 +439,9 @@ export function PdfShowcasePage() {
     [comments, documentId, refreshThreads, requireAuthor],
   );
 
-  const onOpenThread = useCallback((threadId: string) => {
-    setActiveThreadId(threadId);
-  }, []);
   const onViewerError = useCallback((error: Error) => setViewerError(error), []);
   const closeViewer = useCallback(() => {
     setViewerAsset(null);
-    setActiveThreadId(null);
     setViewerError(null);
   }, []);
 
@@ -622,7 +615,6 @@ export function PdfShowcasePage() {
                   className="button button-primary"
                   onClick={() => {
                     if (!pdfEnabledRef.current) return;
-                    setActiveThreadId(null);
                     setViewerError(null);
                     setViewerAsset(asset);
                   }}
@@ -637,36 +629,6 @@ export function PdfShowcasePage() {
         </>
         ) : null}
       </main>
-      {pdfEnabled && activeThread !== null ? (
-        <aside
-          aria-label="Selected thread"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            borderRadius: 12,
-            bottom: 24,
-            boxShadow: 'var(--shadow-md)',
-            maxHeight: '40vh',
-            maxWidth: 360,
-            overflow: 'auto',
-            padding: 16,
-            position: 'fixed',
-            right: 24,
-            width: 'calc(100% - 48px)',
-            zIndex: 10000,
-          }}
-        >
-          <div className="page-heading" style={{ marginBottom: 12 }}>
-            <h2 style={{ margin: 0 }}>Selected thread</h2>
-            <span className="count-pill">
-              {activeThread.resolved ? 'Resolved' : 'Unresolved'}
-            </span>
-          </div>
-          <strong>{activeThread.author.name}</strong>
-          <p>{activeThread.body}</p>
-          {activeThread.quote !== '' ? <blockquote>{activeThread.quote}</blockquote> : null}
-        </aside>
-      ) : null}
       {pdfEnabled && viewerError !== null ? (
         <div
           className="banner banner-error"
@@ -688,7 +650,6 @@ export function PdfShowcasePage() {
           onCreateThread={onCreateThread}
           onDeleteThread={onDeleteThread}
           onError={onViewerError}
-          onOpenThread={onOpenThread}
           onReplyThread={onReplyThread}
           onResolveThread={onResolveThread}
           renderer={renderer}

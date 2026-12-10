@@ -175,16 +175,16 @@ const assets: AssetsConfig = {
 | `loadBytes` | `(signal: AbortSignal) => Promise<ArrayBuffer \| Blob>` | yes | — | Fetches the (decrypted) document bytes. Keep it stable (module scope or `useCallback`); a new identity reloads the document. |
 | `renderer` | `PdfRenderer` | no | — | The injected engine. Missing ⇒ typed `no-renderer` error state. |
 | `annotations` | `PdfAnnotationsAdapter` | no | — | Loads and mutates marks; optional `subscribe` refreshes the open asset. |
-| `threads` | `PdfCommentThread[]` | no | — | PDF-anchored comment threads rendered as pins and in the thread panel. |
+| `threads` | `PdfCommentThread[]` | no | — | Every PDF-anchored thread for the open asset. The viewer renders pins and a document-wide comments list, sorted by page. |
 | `canAnnotate` | `boolean` | no | `false` | Enables annotation and thread mutation controls when their adapters/callbacks exist. This is UI gating, not backend authorization. |
-| `onCreateThread` | `(input: {annotationId, assetId, page, quote}) => Promise<PdfCommentThread>` | no | — | Persists a thread after the viewer has persisted its annotation. |
+| `onCreateThread` | `(input: {annotationId, assetId, page, quote, body?}) => Promise<PdfCommentThread>` | no | — | Persists a thread after the viewer has persisted its annotation. Bare pins send the composer's `body`; text marks omit it so the host can use the quote. |
 | `onReplyThread` | `(threadId: string, body: string) => Promise<unknown>` | no | — | Persists a reply; the host refreshes `threads`. |
 | `onResolveThread` | `(threadId: string, resolved: boolean) => Promise<unknown>` | no | — | Resolves or reopens a thread without changing its annotation. |
 | `onDeleteThread` | `(threadId: string) => Promise<unknown>` | no | — | Deletes only the thread, never its annotation. |
-| `onOpenThread` | `(threadId: string) => void` | no | — | Called when a reader opens a badge or annotation pin. |
+| `onOpenThread` | `(threadId: string) => void` | no | — | Called when a reader opens a badge, an annotation pin, or a row in the document-wide comments list. |
 | `initialPage` | `number` | no | `1` | 1-based; clamped to the page count. |
 | `onClose` | `() => void` | yes | — | Called on Escape, backdrop click, and the close button. |
-| `onPageChange` | `(page: number) => void` | no | — | New 1-based page from toolbar navigation. Not fired when `initialPage` is clamped during opening. |
+| `onPageChange` | `(page: number) => void` | no | — | New 1-based page when toolbar navigation or scrolling changes the page that owns most of the viewport. Not fired when `initialPage` is clamped during opening. |
 | `onSelectionChange` | `(selection: PdfTextSelection \| null) => void` | no | — | Deduplicated native PDF character selection, or `null` when cleared. |
 | `onError` | `(error: Error) => void` | no | — | Reports viewer and annotation failures. Document failures use `PdfViewerError` (`code`: `no-renderer`, `load`, or `open`, cause on `.cause`). Never fired for aborts. |
 
@@ -286,14 +286,22 @@ type PdfCommentThread = Omit<CommentThread, 'anchor'> & {
 };
 ```
 
-The viewer renders `threads` as annotation pins and in its comments panel. The
-host supplies `onCreateThread`, `onReplyThread`, `onResolveThread`, and
+The viewer renders `threads` as annotation pins and in a document-wide
+comments rail. The rail lists every thread for the open asset, ordered by page
+with unresolved threads first within a page. Each row shows its page, author,
+snippet, reply count, and resolved state. Selecting a row jumps to that page,
+centres the pin (or text mark), opens the thread, and highlights the marker.
+Resolved rows can be hidden with the rail's filter; the toolbar's **Comments**
+button hides or reopens the rail, and selecting a pin reopens it automatically.
+
+The host supplies `onCreateThread`, `onReplyThread`, `onResolveThread`, and
 `onDeleteThread` to persist those actions; create the annotation first, then
 anchor its thread as shown in the [HTTP adapter guide](pdf-annotations.md).
 With `canAnnotate={false}`, pins and thread contents remain readable while the
 annotation and thread mutation controls are hidden. A host must also refresh
 `threads` from its comments subscription; `annotations.subscribe` refreshes
-annotation geometry, not the thread list.
+annotation geometry, not the thread list. Do not render a second selected-thread
+panel beside the viewer: the viewer owns the list, selection, and page jump.
 
 ## CSP and worker requirements
 
@@ -537,7 +545,7 @@ effect without another frontend deployment.
 
 While disabled, the showcase shows a status notice and hides document creation,
 PDF upload, sample upload, and viewer-open controls. A false refetch closes an
-already-open viewer, drops its selected asset and thread state, clears thumbnail
+already-open viewer, drops its selected asset, clears thumbnail
 state, and revokes the in-memory thumbnail object URLs. On subsequent focus or
 visibility refreshes, an enabled value restores the normal controls.
 
@@ -607,6 +615,10 @@ find → highlight → comment → resolve → live → reload**:
    two seconds, then verifies that resolved state propagates back. Reload both
    contexts and verify the highlight quads, exact quote, reply, and resolved
    state persist.
+4. Open the **Comments** rail: every thread is listed by page with its author,
+   snippet, reply count, and resolved state. Click a thread on another page and
+   confirm the viewer jumps there, highlights its marker, and shows the thread
+   detail; hide resolved threads and confirm they leave the list.
 
 Run the real proof from a fresh checkout (Docker and Go are required):
 

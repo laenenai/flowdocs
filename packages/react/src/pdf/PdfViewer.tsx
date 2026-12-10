@@ -183,6 +183,16 @@ function pageAtViewport(
   return best;
 }
 
+function commentSummary(thread: PdfCommentThread): string {
+  const text =
+    thread.body.trim() !== ''
+      ? thread.body
+      : thread.quote.trim() !== ''
+        ? thread.quote
+        : 'No comment text';
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 function p95(values: number[] | undefined): number | undefined {
   if (values === undefined || values.length === 0) return undefined;
   const sorted = [...values].sort((a, b) => a - b);
@@ -333,6 +343,8 @@ export function PdfViewer({
   );
   const [replyBodies, setReplyBodies] = useState<Record<string, string>>({});
   const [pinComment, setPinComment] = useState('');
+  const [commentsOpen, setCommentsOpen] = useState(true);
+  const [hideResolved, setHideResolved] = useState(false);
   const [pinDrag, setPinDrag] = useState<{
     id: string;
     page: number;
@@ -353,6 +365,7 @@ export function PdfViewer({
   } | null>(null);
   const handleRef = useRef<PdfDocumentHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const railRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
@@ -548,6 +561,24 @@ export function PdfViewer({
     () => pdfThreadsForAsset(threads, source.assetId),
     [source.assetId, threads],
   );
+  // Document order, with open comments first within each page so a review
+  // pass does not bury actionable threads under resolved ones.
+  const listedThreads = useMemo(() => {
+    // The selected thread is rendered in full above the list; keeping its row
+    // would duplicate the same text and hide the list's purpose (everything
+    // else in the document).
+    const listed = assetThreads.filter(
+      (thread) =>
+        thread.anchor.annotationId !== activeAnnotationId &&
+        (!hideResolved || !thread.resolved),
+    );
+    return [...listed].sort(
+      (left, right) =>
+        left.anchor.page - right.anchor.page ||
+        Number(left.resolved) - Number(right.resolved) ||
+        left.createdAt.localeCompare(right.createdAt),
+    );
+  }, [activeAnnotationId, assetThreads, hideResolved]);
 
   useEffect(() => {
     const handle = handleRef.current;
@@ -1004,6 +1035,7 @@ export function PdfViewer({
     }
     const refresh = annotationRefreshRef.current;
     if (refresh === null) return;
+    setCommentsOpen(true);
     setActiveAnnotationId(created.id);
     await refresh();
     if (annotationRefreshRef.current !== refresh) return;
@@ -1294,6 +1326,7 @@ export function PdfViewer({
       : null;
 
   const selectAnnotation = (annotationId: string): void => {
+    setCommentsOpen(true);
     setActiveAnnotationId(annotationId);
     setThreadMutationError(null);
     const thread = assetThreads.find(
@@ -1305,6 +1338,7 @@ export function PdfViewer({
   };
 
   const openThread = (thread: PdfCommentThread): void => {
+    setCommentsOpen(true);
     setActiveAnnotationId(thread.anchor.annotationId);
     setThreadMutationError(null);
     onOpenThread?.(thread.id);
@@ -1388,6 +1422,51 @@ export function PdfViewer({
     },
     [pageCount, onPageChange, pages],
   );
+
+  /**
+   * Jumps to a thread from the document-wide list, selects its annotation and
+   * centres the pin (not just the page top) so long pages actually reveal it.
+   * Orphaned threads still navigate to their recorded page.
+   */
+  const jumpToThread = (thread: PdfCommentThread): void => {
+    setCommentsOpen(true);
+    setThreadMutationError(null);
+    setActiveAnnotationId(thread.anchor.annotationId);
+    onOpenThread?.(thread.id);
+    goToPage(thread.anchor.page + 1);
+    try {
+      railRef.current?.scrollTo({top: 0});
+    } catch {
+      // jsdom has no layout scroll; the list is still rendered.
+    }
+    const camera = cameraRef.current;
+    const stage = stageRef.current;
+    const info = pages?.[thread.anchor.page];
+    if (camera === null || stage === null || info === undefined) return;
+    if (stage.clientWidth <= 0 || stage.clientHeight <= 0) return;
+    const annotation = annotationItems.find(
+      (candidate) => candidate.id === thread.anchor.annotationId,
+    );
+    const rect =
+      annotation?.geometry.rect ?? annotation?.geometry.quads?.[0] ?? null;
+    if (rect === null) return;
+    const displayed = pdfRectToViewport(rect, info, {
+      scale: 1,
+      offsetX: 0,
+      offsetY: 0,
+      rotation: info.rotation,
+    });
+    const {scale} = camera.getState();
+    const pageOffset = offsetsRef.current[thread.anchor.page] ?? 0;
+    camera.setTransform(
+      scale,
+      (stage.clientWidth - info.widthPt * scale) / 2,
+      -pageOffset * scale -
+        (displayed.top + displayed.height / 2) * scale +
+        stage.clientHeight * 0.38,
+    );
+    camera.settle();
+  };
 
   const zoomBy = useCallback((factor: number) => {
     const camera = cameraRef.current;
@@ -1625,12 +1704,27 @@ export function PdfViewer({
                 Fit
               </button>
             </div>
+            {assetThreads.length > 0 ? (
+              <button
+                aria-label="Toggle comments"
+                aria-pressed={commentsOpen}
+                className="lce-pdf-button lce-pdf-comments-toggle"
+                onClick={() => setCommentsOpen((open) => !open)}
+                title="Show or hide comments"
+                type="button"
+              >
+                Comments
+                <span className="lce-pdf-comments-count">
+                  {assetThreads.length}
+                </span>
+              </button>
+            ) : null}
             {canCreate ? (
               <div
-                  aria-label="PDF annotation tools"
-                  className="lce-pdf-annotation-tools"
-                  role="group"
-                >
+                aria-label="PDF annotation tools"
+                className="lce-pdf-annotation-tools"
+                role="group"
+              >
                 {(['highlight', 'underline', 'strikeout'] as const).map((kind) => (
                   <button
                     className="lce-pdf-button"
@@ -1733,14 +1827,34 @@ export function PdfViewer({
             ×
           </button>
         </div>
-        {(activeThreads.length > 0 ||
+        {commentsOpen &&
+        (assetThreads.length > 0 ||
+          activeThreads.length > 0 ||
           activePendingThreadCreate !== null ||
           needsPinComment) ? (
           <aside
             aria-label="PDF comment threads"
             className="lce-pdf-thread-panel"
+            ref={railRef}
           >
-            <h2>Comments</h2>
+            <div className="lce-pdf-comments-header">
+              <h2>
+                Comments
+                <span className="lce-pdf-comments-count">
+                  {assetThreads.length}
+                </span>
+              </h2>
+              {assetThreads.some((thread) => thread.resolved) ? (
+                <label className="lce-pdf-comments-filter">
+                  <input
+                    checked={hideResolved}
+                    onChange={(event) => setHideResolved(event.target.checked)}
+                    type="checkbox"
+                  />
+                  Hide resolved comments
+                </label>
+              ) : null}
+            </div>
             {activeAnnotation === undefined && activeThreads.length > 0 ? (
               <p role="status">
                 The annotation was deleted. This comment thread is no longer
@@ -1896,6 +2010,65 @@ export function PdfViewer({
                 </section>
               );
             })}
+            <section
+              aria-label="All comments"
+              className="lce-pdf-comment-list-section"
+            >
+              <h3>All comments</h3>
+              {listedThreads.length > 0 ? (
+                <ol className="lce-pdf-comment-list">
+                  {listedThreads.map((thread) => {
+                    const replies = thread.replies.length;
+                    return (
+                      <li key={thread.id}>
+                        <button
+                          aria-label={`Page ${thread.anchor.page + 1}, ${
+                            thread.author.name
+                          }: ${commentSummary(thread)}${
+                            thread.resolved ? ', resolved' : ''
+                          }`}
+                          className="lce-pdf-comment-row"
+                          onClick={() => jumpToThread(thread)}
+                          type="button"
+                        >
+                          <span className="lce-pdf-comment-row-top">
+                            <span className="lce-pdf-comment-page">
+                              p.{thread.anchor.page + 1}
+                            </span>
+                            <span className="lce-pdf-comment-author">
+                              {thread.author.name}
+                            </span>
+                            {thread.resolved ? (
+                              <span className="lce-pdf-comment-resolved">
+                                Resolved
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="lce-pdf-comment-snippet">
+                            {commentSummary(thread)}
+                          </span>
+                          {replies > 0 ? (
+                            <span className="lce-pdf-comment-replies">
+                              {replies} {replies === 1 ? 'reply' : 'replies'}
+                            </span>
+                          ) : null}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              ) : (
+                <p className="lce-pdf-comment-empty">
+                  {assetThreads.length === 0
+                    ? 'No comments yet.'
+                    : hideResolved &&
+                        listedThreads.length === 0 &&
+                        assetThreads.every((thread) => thread.resolved)
+                      ? 'All comments are resolved.'
+                      : 'No other comments.'}
+                </p>
+              )}
+            </section>
           </aside>
         ) : null}
         <div
@@ -2044,6 +2217,9 @@ export function PdfViewer({
                                     ? 'lce-pdf-thread-pin lce-pdf-pin-dragging'
                                     : 'lce-pdf-thread-pin'
                                 }
+                                data-active={String(
+                                  annotation.id === activeAnnotationId,
+                                )}
                                 data-annotation-id={annotation.id}
                                 data-pdf-thread-id={thread.id}
                                 data-pdf-thread-pin=""
