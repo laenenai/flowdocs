@@ -33,3 +33,6 @@ packages/pdfium-wasm/test-fixtures/public/
 
 # Generated page-by-page PDF visual review artifacts (PNGs and contact sheet).
 reports/pdf-corpus-review/
+
+# Generated desktop/physical iPad PDF probe JSON reports.
+reports/ipad-probe/
