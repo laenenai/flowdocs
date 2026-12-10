@@ -227,16 +227,24 @@ describe.skipIf(!TEST_DATABASE_URL)('PDF annotation document archives', () => {
       expect(annotations.map((annotation) => annotation.id)).not.toEqual(
         expect.arrayContaining([first.id, second.id]),
       );
-      expect(annotations.map((annotation) => ({
-        page: annotation.page,
-        kind: annotation.kind,
-        geometry: annotation.geometry,
-        quote: annotation.quote,
-        style: annotation.style,
-        authorId: annotation.authorId,
-        createdAt: annotation.createdAt,
-        updatedAt: annotation.updatedAt,
-      }))).toEqual([
+      // Import remaps annotation ids. `listPdfAnnotations` orders by
+      // (created_at, id), and these fixtures share a millisecond timestamp, so
+      // the UUID tiebreak is intentionally not insertion order. Compare the
+      // round-tripped content in page order instead of guessing the UUID order.
+      expect(
+        annotations
+          .map((annotation) => ({
+            page: annotation.page,
+            kind: annotation.kind,
+            geometry: annotation.geometry,
+            quote: annotation.quote,
+            style: annotation.style,
+            authorId: annotation.authorId,
+            createdAt: annotation.createdAt,
+            updatedAt: annotation.updatedAt,
+          }))
+          .sort((left, right) => left.page - right.page),
+      ).toEqual([
         {
           page: 0,
           kind: 'highlight',
