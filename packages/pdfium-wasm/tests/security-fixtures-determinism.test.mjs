@@ -20,7 +20,7 @@ test('regenerates every synthetic security fixture byte-for-byte on the recorded
     expect(committed.runtime).toEqual({node: process.version, zlib: process.versions.zlib});
 
     const pdfNames = readdirSync(fixtureDir).filter((name) => name.endsWith('.pdf')).sort();
-    expect(pdfNames).toHaveLength(53);
+    expect(pdfNames).toHaveLength(56);
     for (const name of [...pdfNames, 'provenance.json']) {
       expect(
         readFileSync(join(temporary, name)),

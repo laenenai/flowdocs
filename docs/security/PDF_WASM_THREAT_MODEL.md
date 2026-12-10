@@ -185,9 +185,17 @@ page renders. The Node JavaScript/XFA sentinels observe only the Node host realm
 and are supplementary, not execution-proof for an embedded V8 realm. The actual
 no-JavaScript claim rests on the committed CI assertion: the exact upstream recipe
 (`pdf_enable_v8=false`; the C++ config has no V8 isolate), pinned artifact hashes,
-and no action entry points in the facade. The URI fixture is a passive link;
-activation needs browser evidence. Browser-level link activation,
-SubmitForm/dialog, and DOM evidence remain part of the broader release gate.
+and no action entry points in the facade.
+
+R3 closes the browser-boundary evidence gap. `scripts/pdf-probe/active-content.spec.ts`
+opens the JavaScript, Launch, URI-link, embedded-file, XFA+static, SubmitForm,
+`/OpenAction` `/URI`, and XFA-only fixtures in both Chromium and WebKit through the
+real worker/facade/engine. It observes every browser request, popup, download,
+dialog, and frame navigation. No document request escapes an exact static
+app/engine/facade/PDF allowlist; no other side effect or navigation occurs, and the
+page and worker sentinels stay zero. A test-initiated `fetch` positive control is
+observed and rejected by the same unexpected-request classifier; no malicious
+positive-control fixture is committed.
 
 ### TH-03 Embedded files and portfolios
 
@@ -234,9 +242,12 @@ renders that static content; no `UnsupportedXfa` error is thrown. Spies around
 JavaScript actions record zero calls. Every listed export must exist and be
 wrapped; absence now fails setup instead of silently making the assertion vacuous.
 Network/script/download/navigation spies stay empty. CI asserts
-`pdf_enable_xfa=false` in the exact upstream recipe.
-The Node test does not create a browser DOM, so the `<input>`/`<form>` assertion
-remains E2E evidence. XFA-only (without static content) rejection is not covered.
+`pdf_enable_xfa=false` in the exact upstream recipe. The browser probe additionally
+opens `xfa-only.pdf`, whose only page has no `/Contents`. Chromium and WebKit both
+record the defined `blank-static-page` outcome: one 612×792 pt page, zero non-white
+pixels, zero XFA/form/document-action entry-point calls, unchanged sentinels, and no
+browser side effects. This is a blank static fallback, not dynamic XFA rendering or
+a generic open failure. No viewer DOM form or input is created by this worker path.
 
 ### TH-05 Embedded fonts and CMaps
 
@@ -813,8 +824,8 @@ release PR. The same list is summarized in `docs/SECURITY.md` §8.
 shipped with passing evidence; the R1 codec and R2 object-graph preflight gaps
 are now closed with generated adversarial fixtures and zero-engine-open tests.
 Item 3's remaining gate work is the separately named page/memory evidence;
-item 4 retains XFA-only and browser-level side-effect evidence gaps. The release
-decision is **NO-GO for production
+item 4's R3 XFA-only and real-browser side-effect evidence is now recorded below
+in Chromium and WebKit. The release decision is **NO-GO for production
 enablement**; the evidence table, blockers R1–R6, and the GO conditions are in
 `reports/pdf-release-gate.md`.
 
@@ -872,7 +883,7 @@ with the corpus; see the spec's "Corpus and provenance".
 
 ### Task 5 active-content and cap evidence (2026-12-10)
 
-Generate the 53 committed synthetic fixtures and their hash/provenance record:
+Generate the 56 committed synthetic fixtures and their hash/provenance record:
 
 ```bash
 node packages/pdfium-wasm/test-fixtures/security/generate.mjs
@@ -890,6 +901,9 @@ license, byte counts, and SHA-256 values are in
 | `uri.pdf` | `/URI` renders; zero request/navigation operations. |
 | `embedded-file.pdf` | `/EmbeddedFiles` payload renders without extraction; zero `URL.createObjectURL` or anchor-click effects. |
 | `xfa.pdf` | Static page content renders. No XFA packet/load, form-environment, or document-action entry point is called and the XFA script global remains zero. |
+| `submit-form.pdf` | AcroForm `/SubmitForm` and open-action JavaScript render statically; the real-browser probes observe unchanged sentinels and no request, popup, dialog, download, or navigation. |
+| `uri-openaction.pdf` | `/OpenAction` `/URI` renders statically with no request or navigation in either browser. |
+| `xfa-only.pdf` | Both browsers record `blank-static-page`, zero non-white pixels, and zero XFA/action calls for the page that has no static `/Contents`. |
 | `huge-page.pdf` | Page info and rendering throw `ResourceLimitError`, code `ResourceLimitExceeded`, for the 200,000 pt sides/area. |
 | `stream-bomb.pdf` | Direct single-Flate bomb throws the same typed error at 64 MiB + 1 decoded bytes. |
 | `stream-bomb-indirect-filter.pdf` | Indirect `/Filter` bomb resolves to the same bounded Flate path and typed error. |
@@ -935,12 +949,34 @@ creation, download clicks, child-process spawn/exec variants, and write-capable
 filesystem effects. The embedded payload is checked against all facade outputs.
 JavaScript/XFA globals observe only the Node host realm and are supplementary;
 the build/artifact checks above are the primary no-script evidence. XFA/action
-spies require every listed export to exist and be wrapped. URI activation remains
-a browser case. A separate determinism test regenerates all 53 committed PDFs plus
-provenance under the recorded Node/zlib runtime and byte-compares every one of the 53 PDFs and records.
+spies require every listed export to exist and be wrapped. The real-browser cases
+below include URI/OpenAction and SubmitForm. A separate determinism test regenerates
+all 56 committed PDFs plus provenance under the recorded Node/zlib runtime and
+byte-compares every one of the 56 PDFs and records.
 The 15 MiB worst case is synthesized in memory by the active-content test; the
 separate `--include-worst-case` generator option can materialize identical bytes
 on demand but is gitignored and deliberately excluded from the provenance list.
+
+### R3 real-browser active-content evidence (2026-12-10)
+
+Run with the macOS display awake:
+
+```bash
+caffeinate -dimsu npx playwright test --config=scripts/pdf-probe/playwright.config.ts --project=chromium active-content.spec.ts
+caffeinate -dimsu npx playwright test --config=scripts/pdf-probe/playwright.config.ts --project=webkit active-content.spec.ts
+```
+
+Each project passes 8/8 fixture cases. Every case attaches its complete request,
+navigation, popup, download, dialog, sentinel, engine-entry-point, and stable-state
+record. The document phase allows exactly the viewer HTML/worker, facade and engine
+JS/WASM modules, the fixture PDF, the bounded-preflight dependency modules, and an
+optional favicon; all other URLs fail. The positive-control fetch occurs only after
+the document assertions and is separately asserted to be visible and unexpected.
+Both engines report `blank-static-page` for XFA-only, with a 612×792 pt page,
+121,176 RGBA bytes, and zero non-white pixels. All seven other fixtures report
+`rendered-static-page` with 1,080 non-white pixels. Every XFA/action spy list and
+browser side-effect list is empty. These proofs extend, rather than replace, the
+existing render and cap/replacement probes.
 
 The pinned build is `@hyzyla/pdfium` 3.0.1 / pdfium-lib `8046d`, PDFium
 `chromium/8046`, Emscripten 6.0.0. The actual reviewed upstream build recipe is
@@ -995,10 +1031,10 @@ it downloads and verifies four exact-commit recipe files. Typecheck, docs checks
 | ~~CSP violation metric collection needs a client-to-server report path~~ | **Closed 2026-12-10** | Both CSPs emit `report-uri /api/csp-report`; the Go BFF forwards credential-free and Node counts bounded directive/disposition labels without recording URLs. |
 | Supported-codec expansion and object-graph preflight budgets (former R1/R2, R-PDF-STREAM-CODECS, R-PDF-SYNTAX-BUDGET) | **Closed 2026-12-10 for preflight** | Every accepted decode stage and TIFF 2/PNG 10–15 reconstruction is output-bounded and cumulatively charged before inline scanning. DCT accounts only the supported SOF0/1/2/3/5/6/7/9/10/11/13/14/15 markers. Inline raw data uses exact row length; filtered data gets at most 64 exact-size EI candidates with ordinary PDF whitespace. ObjStm members count toward object inventory; all filter, parms, predictor, color, and ObjStm lookups share one visited/depth context. `/Crypt`, unknown filters, unresolved metadata, and malformed inline/object-stream/predictor syntax fail closed. No supported-codec accounting bypass is known. This does not claim a PDFium memory sandbox escape is impossible. |
 | JPX/JBIG2/CCITT XObjects and all inline image codecs unsupported in v1 | Intentional compatibility restriction, not an accounting residual | Return typed `UnsupportedStreamFilter` before PDFium rather than guessing metadata. The approved corpus needs only FlateDecode and DCTDecode; enabling these codecs later requires exact self-describing accounting and a new security review. |
-| Browser-level active-content proof (SubmitForm/DOM/network sinks) and XFA-only documents | Open, release blocker R3 | Build-flag/artifact assertion plus host-realm sentinels; a real-browser probe or signed acceptance is required. |
+| ~~Browser-level active-content proof (SubmitForm/DOM/network sinks) and XFA-only documents~~ | **Closed 2026-12-10 (R3)** | `active-content.spec.ts` passes all eight fixtures in Chromium and WebKit with an exact static-request allowlist, zero popups/downloads/dialogs/off-viewer navigations, unchanged sentinels, and a positive request-observer control. XFA-only is explicitly `blank-static-page` with zero ink and zero XFA/action entry points in both engines. See §7 R3 evidence. |
 | **R-PDF-BUILD-INTROSPECTION** — the prebuilt PDFium WASM does not expose its compiled GN args, and artifact SHA-256 does not prove reproducibility | **Accepted evidence limitation for Task 5; not production sign-off** | CI checks the exact reviewed `8046d` recipe commit, `pdf_enable_v8=false`, `pdf_enable_xfa=false`, null V8 isolate, pinned binary hashes, and active-content behavior. Do not upgrade this to a claim of binary introspection or a reproducible-build attestation. A self-built, reproducible engine is required if that stronger guarantee becomes mandatory. |
 | Remaining resource-gate evidence | Open outside R1/R2 | Exact page-side/area boundaries and measured 400 MB worker/500-page memory evidence remain separate TH-07/gate-item-3 work; no supported stream codec remains uncapped in preflight. |
-| **R-PDF-XFA-ONLY** — Task 5 proves XFA+static page rendering, not rejection of XFA-only malformed/dynamic content | Open, gate item 4 | Add an XFA-only fixture and assert either its static fallback or a typed unsupported error; retain the current no-script/no-network checks. |
+| ~~**R-PDF-XFA-ONLY** — XFA-only static-fallback behavior was unrecorded~~ | **Closed 2026-12-10 with R3** | The generated no-`/Contents` fixture opens as a one-page blank static fallback in Chromium and WebKit; zero non-white pixels, XFA/action calls, script mutations, and browser side effects are asserted. |
 
 ## 9. Change control
 

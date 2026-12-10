@@ -169,7 +169,7 @@ describe('generated security fixture provenance', () => {
     expect(provenance.synthetic).toBe(true);
     expect(provenance.customerData).toBe(false);
     expect(provenance.generator).toBe('packages/pdfium-wasm/test-fixtures/security/generate.mjs');
-    expect(provenance.fixtures).toHaveLength(53);
+    expect(provenance.fixtures).toHaveLength(56);
     for (const record of provenance.fixtures) {
       const bytes = readFileSync(new URL(`../../../${record.path}`, import.meta.url));
       expect(record.bytes).toBe(bytes.length);

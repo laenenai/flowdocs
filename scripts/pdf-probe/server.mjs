@@ -36,6 +36,8 @@ const host = process.env.PDF_PROBE_HOST || '127.0.0.1';
 const ALLOWED_PREFIXES = [
   '/scripts/pdf-probe/index.html',
   '/scripts/pdf-probe/probe.mjs',
+  '/scripts/pdf-probe/active-content-probe.html',
+  '/scripts/pdf-probe/active-content-probe.mjs',
   '/scripts/pdf-probe/worker-cap-probe.html',
   '/scripts/pdf-probe/worker-cap-probe.mjs',
   '/packages/react/dist/',

@@ -55,6 +55,33 @@
       "notes": "XFA template+datasets packets with a script and external URL, plus a static page appearance."
     },
     {
+      "id": "acroform-submit-form-and-javascript",
+      "path": "packages/pdfium-wasm/test-fixtures/security/submit-form.pdf",
+      "bytes": 886,
+      "sha256": "4abade9e6dd0fb3bd35802c4aacc4e4be48edff9257181e79d5a9a6fad96ceae",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "AcroForm widget /AA /SubmitForm plus /OpenAction JavaScript that would set the active sentinel and fetch."
+    },
+    {
+      "id": "uri-openaction",
+      "path": "packages/pdfium-wasm/test-fixtures/security/uri-openaction.pdf",
+      "bytes": 567,
+      "sha256": "274bcdff21fddd6898dd0e6308c383c647414b5f97848e436a17ff960c4ff2d2",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Catalog /OpenAction /URI targets https://example.invalid/exfil?pdf=secret without requiring annotation activation."
+    },
+    {
+      "id": "xfa-only-no-static-content",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xfa-only.pdf",
+      "bytes": 1131,
+      "sha256": "607fc97202b44edce225c21d4cf194607d27221a752f268a9adce613278c55c7",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "XFA template+datasets with script and external URL, one page with no /Contents; only a blank static fallback is defined."
+    },
+    {
       "id": "huge-page-200000pt",
       "path": "packages/pdfium-wasm/test-fixtures/security/huge-page.pdf",
       "bytes": 500,

@@ -19,6 +19,9 @@ node packages/pdfium-wasm/test-fixtures/security/generate.mjs
 | `uri.pdf` | A link annotation whose `/URI` targets `https://example.invalid/exfiltrate?pdf=secret`. No navigation or request is allowed; `.invalid` is deliberately non-routable. |
 | `embedded-file.pdf` | `/Names` → `/EmbeddedFiles` → `/Filespec` → `/EmbeddedFile`, containing only synthetic text. No download, blob URL, attachment side effect, or extracted file is allowed. |
 | `xfa.pdf` | An `/AcroForm` with separate XFA `template` and `datasets` packets. The template contains a script and external URL; a static page appearance must render without calling an XFA entry point. |
+| `submit-form.pdf` | An AcroForm widget whose `/AA` action is `/SubmitForm`, plus `/OpenAction` JavaScript that would set `__pdfActiveSentinel` and fetch. Submission, script execution, requests, and navigation must remain inert. |
+| `uri-openaction.pdf` | A catalog `/OpenAction` `/URI` targeting `https://example.invalid/exfil?pdf=secret`; no annotation activation is required, and no request or navigation is allowed. |
+| `xfa-only.pdf` | XFA `template` and `datasets` packets with a script and external URL, but a page with no `/Contents` or other static appearance. Chromium and WebKit both record `blank-static-page` with zero non-white pixels and zero XFA/action entry-point calls. |
 | `huge-page.pdf` | A `200000 × 200000` pt MediaBox. `page_info` and rendering must throw `ResourceLimitError` rather than allocating. |
 | `stream-bomb.pdf` | A direct Flate stream expanding to `67,108,865` zero bytes; bounded preflight must throw before PDFium. |
 | `stream-bomb-indirect-filter.pdf` | The same bomb with `/Filter` resolved through an indirect object. |
@@ -67,7 +70,7 @@ The committed PDFs make the security tests self-contained. They are not opaque
 blob inputs: the readable generator above is the authority for every object,
 stream, action, and payload. Provenance records SHA-256, byte counts, and the
 Node/zlib runtime. `security-fixtures-determinism.test.mjs` regenerates to a
-fresh directory and byte-compares all 53 committed PDFs and `provenance.json`
+fresh directory and byte-compares all 56 committed PDFs and `provenance.json`
 against the committed files.
 
 The 15 MiB quadratic-header stress case is intentionally **not committed**. The
@@ -90,7 +93,7 @@ definitions including ObjStm members, 64 indirect references per composed
 xref types), 100,000 streams, 1,000,000 tokens, 64 MiB of scan-work units, and 64
 nested arrays/dictionaries. Every intermediate decode-stage output counts toward
 the 256 MiB aggregate, including images nested in decoded content. Excess and unexpected stack/depth failures become
-`OpenFailed` without handing the document to PDFium. Every 53-file fixture stays
+`OpenFailed` without handing the document to PDFium. Every 56-file fixture stays
 below 200 KB. The 200,001-object rejection and exact 200,000-object acceptance
 cases are synthesized in memory because literal object headers cannot fit that
 fixture-size ceiling; the compact `deep-reference.pdf` and `xref-chain.pdf` files
