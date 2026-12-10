@@ -158,3 +158,88 @@ for (const fixture of ACTIVE_FIXTURES) {
     expect(await page.evaluate(() => (window as any).__pdfActiveSentinel)).toBe(0);
   });
 }
+
+// Browser event observers are part of the proof. Exercise every observer with
+// a deliberate same-origin control so an empty collection cannot pass because
+// the wiring was broken.
+test('browser side-effect observers record deliberate controls', async ({page}) => {
+  const requests: Array<{method: string; url: string}> = [];
+  const popups: string[] = [];
+  const downloads: string[] = [];
+  const dialogs: Array<{type: string; message: string}> = [];
+  const navigations: string[] = [];
+
+  page.on('request', (request) => {
+    requests.push({method: request.method(), url: request.url()});
+  });
+  page.on('popup', (popup) => {
+    popups.push(popup.url());
+    void popup.close();
+  });
+  page.on('download', (download) => {
+    downloads.push(download.suggestedFilename());
+  });
+  page.on('dialog', (dialog) => {
+    dialogs.push({type: dialog.type(), message: dialog.message()});
+    void dialog.dismiss();
+  });
+  page.on('framenavigated', (frame) => {
+    navigations.push(frame.url());
+  });
+
+  await page.goto('/scripts/pdf-probe/positive-control.html');
+
+  const popupWait = page.waitForEvent('popup');
+  await page.evaluate(() => {
+    window.open('/scripts/pdf-probe/positive-control.html?popup=1', '_blank');
+  });
+  expect((await popupWait).url()).toContain('popup=1');
+
+  const downloadWait = page.waitForEvent('download');
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/scripts/pdf-probe/positive-control.html?download=1';
+    link.download = 'control.html';
+    link.click();
+  });
+  expect((await downloadWait).suggestedFilename()).toBe('control.html');
+
+  const dialogWait = page.waitForEvent('dialog');
+  await page.evaluate(() => alert('control dialog'));
+  const dialog = await dialogWait;
+  expect(dialog.type()).toBe('alert');
+  expect(dialog.message()).toBe('control dialog');
+
+  const navigationWait = page.waitForEvent('framenavigated', (frame) => {
+    return frame.url().includes('frame=1');
+  });
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.src = '/scripts/pdf-probe/positive-control.html?frame=1';
+    document.body.append(frame);
+  });
+  expect((await navigationWait).url()).toContain('frame=1');
+
+  const beaconWait = page.waitForEvent('request', (request) => {
+    return request.method() === 'POST' && request.url().includes('beacon=1');
+  });
+  await page.evaluate(() => {
+    navigator.sendBeacon('/scripts/pdf-probe/positive-control.html?beacon=1', 'control');
+  });
+  expect((await beaconWait).method()).toBe('POST');
+
+  const fetchWait = page.waitForEvent('request', (request) => {
+    return request.url().includes('fetch=1');
+  });
+  await page.evaluate(async () => {
+    await fetch('/scripts/pdf-probe/positive-control.html?fetch=1');
+  });
+  expect((await fetchWait).url()).toContain('fetch=1');
+
+  expect(popups.some((url) => url.includes('popup=1'))).toBe(true);
+  expect(downloads).toContain('control.html');
+  expect(dialogs).toContainEqual({type: 'alert', message: 'control dialog'});
+  expect(navigations.some((url) => url.includes('frame=1'))).toBe(true);
+  expect(requests.some((request) => request.method === 'POST' && request.url.includes('beacon=1'))).toBe(true);
+  expect(requests.some((request) => request.url.includes('fetch=1'))).toBe(true);
+});

@@ -38,6 +38,7 @@ const ALLOWED_PREFIXES = [
   '/scripts/pdf-probe/probe.mjs',
   '/scripts/pdf-probe/active-content-probe.html',
   '/scripts/pdf-probe/active-content-probe.mjs',
+  '/scripts/pdf-probe/positive-control.html',
   '/scripts/pdf-probe/worker-cap-probe.html',
   '/scripts/pdf-probe/worker-cap-probe.mjs',
   '/packages/react/dist/',
