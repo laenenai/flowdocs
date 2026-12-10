@@ -17,6 +17,20 @@ function resourceLimit(operation) {
   throw new Error('expected a resource-limit rejection');
 }
 
+function xrefStream(width, index = 1) {
+  const data = Buffer.alloc(3 * index, 0);
+  const head = Buffer.from(
+    `%PDF-1.7\n1 0 obj\n<< /Type /XRef /Size ${index} /W [${width} 0 0] /Index [0 ${index}] /Length 3 >>\nstream\n`,
+    'latin1',
+  );
+  const objectStart = head.indexOf(Buffer.from('1 0 obj'));
+  const tail = Buffer.from(
+    `\nendstream\nendobj\nstartxref\n${objectStart}\n%%EOF\n`,
+    'latin1',
+  );
+  return Buffer.concat([head, data.subarray(0, 3), tail]);
+}
+
 function manyObjects(count) {
   const objects = '1 0 obj null endobj\n'.repeat(count).slice(0, -1);
   return Buffer.from(`%PDF-1.7\n${objects}`, 'latin1');
@@ -74,6 +88,18 @@ describe('object graph budgets', () => {
     const error = resourceLimit(() => checkDecodedStreamLimits(Buffer.from(filterChain(65), 'latin1')));
     expect(error.message).toContain('64');
     expect(() => checkDecodedStreamLimits(Buffer.from(filterChain(64), 'latin1'))).not.toThrow();
+  });
+
+  test('rejects an oversized xref /W field before decoding its chunk', () => {
+    const started = performance.now();
+    expect(() => checkDecodedStreamLimits(xrefStream(67_108_864))).toThrow(
+      /xref stream field widths/,
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
+  test('accepts a normal narrow xref stream field layout', () => {
+    expect(() => checkDecodedStreamLimits(xrefStream(1))).not.toThrow();
   });
 
   test('rejects more than 4096 conventional xref/trailer sections', () => {

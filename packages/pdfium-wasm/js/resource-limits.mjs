@@ -22,6 +22,12 @@ export {MAX_IMAGE_PIXELS, ResourceLimitError};
 export const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_DECODED_STREAM_BYTES = 64 * 1024 * 1024;
 export const MAX_DECODED_DOCUMENT_BYTES = 256 * 1024 * 1024;
+// Xref streams are metadata, not page content. Keep their preflight decode
+// budget far below the document aggregate so a /Prev chain cannot spend the
+// worker deadline expanding tables before the main stream loop accounts them.
+export const MAX_XREF_DECODED_BYTES = 16 * 1024 * 1024;
+const MAX_XREF_FIELD_BYTES = 8;
+const MAX_XREF_ROW_BYTES = 32;
 export const MAX_OBJECTS = 200_000;
 export const MAX_REFERENCE_DEPTH = 64;
 export const MAX_XREF_SECTIONS = 4_096;
@@ -452,7 +458,15 @@ function inventory(source, bytes) {
     }
   }
 
-  const xrefEntries = xrefPrecedence(source, bytes, objects, streams, duplicateBudget);
+  const xrefBudget = {bytes: 0};
+  const xrefEntries = xrefPrecedence(
+    source,
+    bytes,
+    objects,
+    streams,
+    duplicateBudget,
+    xrefBudget,
+  );
   if (xrefEntries === null) dedupeRawDefinitions(objects, source, duplicateBudget);
 
   for (const definitions of objects.values()) {
@@ -477,6 +491,7 @@ function inventory(source, bytes) {
     xrefSectionCount,
     duplicateBudget,
     xrefEntries,
+    xrefDecodedBytes: xrefBudget.bytes,
   };
 }
 
@@ -696,8 +711,20 @@ function xrefIndexes(dictionary) {
   const w = dictionary.entries.get('W');
   if (w?.type !== 'array' || w.values.length !== 3) fail('xref stream /W is invalid');
   const widths = w.values.map(directInteger);
-  if (widths.some((value) => value === null) || widths.reduce((sum, value) => sum + value, 0) === 0) {
-    fail('xref stream field widths are invalid');
+  if (
+    widths.some(
+      (value) =>
+        value === null || value < 0 || value > MAX_XREF_FIELD_BYTES,
+    ) ||
+    widths.reduce((sum, value) => sum + value, 0) === 0 ||
+    widths.reduce((sum, value) => sum + value, 0) > MAX_XREF_ROW_BYTES
+  ) {
+    // This is a budget rejection, not a recoverable xref syntax variant:
+    // xrefPrecedence intentionally falls back on syntax errors, so it must not
+    // swallow an attempt to make the row width itself the expansion.
+    throw new ResourceLimitError(
+      'xref stream field widths exceed the preflight budget',
+    );
   }
   const size = directInteger(dictionary.entries.get('Size'));
   if (size === null) fail('xref stream /Size is invalid');
@@ -713,7 +740,7 @@ function xrefIndexes(dictionary) {
   return {widths, indexes};
 }
 
-function parseXrefStream(stream, bytes, objects, entries, coverage) {
+function parseXrefStream(stream, bytes, objects, entries, coverage, xrefBudget) {
   const indexes = xrefIndexes(stream.dictionary);
   const filterState = filtersIn(stream.dictionary, objects);
   const result = decodeStream(
@@ -721,9 +748,20 @@ function parseXrefStream(stream, bytes, objects, entries, coverage) {
     stream,
     filterState,
     objects,
-    () => {},
+    (amount) => {
+      xrefBudget.bytes += amount;
+      if (
+        !Number.isSafeInteger(xrefBudget.bytes) ||
+        xrefBudget.bytes > MAX_XREF_DECODED_BYTES
+      ) {
+        throw new ResourceLimitError(
+          `decoded xref streams exceed ${MAX_XREF_DECODED_BYTES} bytes`,
+        );
+      }
+    },
   );
   if (result.data === null) fail('xref stream has no decoded entries');
+  stream.xrefChecked = true;
   const data = result.data;
   const rowBytes = indexes.widths.reduce((sum, value) => sum + value, 0);
   if (data.byteLength % rowBytes !== 0) fail('xref stream rows are truncated');
@@ -766,7 +804,7 @@ function parseXrefStream(stream, bytes, objects, entries, coverage) {
   };
 }
 
-function xrefPrecedence(source, bytes, objects, streams, duplicateBudget) {
+function xrefPrecedence(source, bytes, objects, streams, duplicateBudget, xrefBudget) {
   const start = source.lastIndexOf('startxref');
   if (start < 0) return null;
   const match = /^startxref\s+(\d+)/.exec(source.slice(start, start + 64));
@@ -797,7 +835,14 @@ function xrefPrecedence(source, bytes, objects, streams, duplicateBudget) {
       } else {
         const stream = streams.find((candidate) => candidate.rawOffset === offset);
         if (stream === undefined) return null;
-        section = parseXrefStream(stream, bytes, objects, entries, coverage);
+        section = parseXrefStream(
+          stream,
+          bytes,
+          objects,
+          entries,
+          coverage,
+          xrefBudget,
+        );
       }
       if (section === null) return null;
       rowCount += section.added.length;
@@ -1313,7 +1358,12 @@ export function checkDecodedStreamLimits(input) {
     const source = latin1.decode(bytes);
     const inventoryResult = inventory(source, bytes);
     const {objects, streams} = inventoryResult;
-    let documentDecodedBytes = 0;
+    let documentDecodedBytes = inventoryResult.xrefDecodedBytes ?? 0;
+    if (documentDecodedBytes > MAX_DECODED_DOCUMENT_BYTES) {
+      throw new ResourceLimitError(
+        `decoded document streams exceed ${MAX_DECODED_DOCUMENT_BYTES} bytes`,
+      );
+    }
     const candidateBudget = {count: 0, bytes: 0};
     let objectCount = inventoryResult.objectCount;
     const charge = (amount) => {
@@ -1366,6 +1416,10 @@ export function checkDecodedStreamLimits(input) {
     for (const stream of streams) {
       if (processedObjectStreams.has(stream)) continue;
       const filterState = filtersIn(stream.dictionary, objects);
+      // Xref streams already decoded by xrefPrecedence were charged there.
+      // Unreferenced /Type /XRef streams still go through the normal decode
+      // path below, so an attacker cannot hide an unaccounted stream there.
+      if (stream.xrefChecked === true) continue;
       const {data, isImage} = decodeStream(
         bytes.subarray(stream.dataStart, stream.dataEnd),
         stream,
