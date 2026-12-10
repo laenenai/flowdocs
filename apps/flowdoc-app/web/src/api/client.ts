@@ -14,8 +14,11 @@ import type { AssetSummary, AssetVariantName } from 'flowdoc';
 export type AppConfig = {
   collabUrl: string;
   bucket: string;
-  /** Host-controlled PDF opt-in; absent fields fail closed. */
-  pdfEnabled: boolean;
+  /**
+   * Host-controlled PDF opt-in. Optional because a BFF that predates the kill
+   * switch omits it, and a missing field must fail closed (disabled).
+   */
+  pdfEnabled?: boolean;
 };
 
 /**
