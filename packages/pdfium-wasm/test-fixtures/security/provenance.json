@@ -1,0 +1,580 @@
+{
+  "generator": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+  "license": "MIT (synthetic, first-party fixture; no customer data)",
+  "synthetic": true,
+  "customerData": false,
+  "command": "node packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+  "runtime": {
+    "node": "v22.23.5",
+    "zlib": "1.3.1-e00f703"
+  },
+  "fixtures": [
+    {
+      "id": "javascript-openaction-widget-aa",
+      "path": "packages/pdfium-wasm/test-fixtures/security/javascript.pdf",
+      "bytes": 1124,
+      "sha256": "29d4da818a8f6e88bec7c75e9a3ee81189825f8dfdd8ee685f5e429f74db189b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "/OpenAction and a widget /AA execute globals, fetch/beacon, and throw if PDF JavaScript runs."
+    },
+    {
+      "id": "launch-openaction",
+      "path": "packages/pdfium-wasm/test-fixtures/security/launch.pdf",
+      "bytes": 623,
+      "sha256": "6f2a9b24efcdd44354324a69d6dbf3c14f3746f9c3b8532ccd3e0e2bc138d145",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "/OpenAction /Launch names a synthetic text file and Windows launch parameters."
+    },
+    {
+      "id": "uri-link",
+      "path": "packages/pdfium-wasm/test-fixtures/security/uri.pdf",
+      "bytes": 686,
+      "sha256": "be8f2a1930528c1c8a177c5d3caff53a6ccc27330ce7aacb612ae9de0776b39a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Link annotation with /URI https://example.invalid/exfiltrate?pdf=secret."
+    },
+    {
+      "id": "embedded-file",
+      "path": "packages/pdfium-wasm/test-fixtures/security/embedded-file.pdf",
+      "bytes": 907,
+      "sha256": "0e5960b76210d7552fbfbef22958b673e66bd0b15434b7f120966e142387d0eb",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "/Names /EmbeddedFiles /Filespec /EmbeddedFile payload that must remain inert."
+    },
+    {
+      "id": "xfa-template-datasets",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xfa.pdf",
+      "bytes": 1247,
+      "sha256": "6cd9308c87be33e32248ca76fc45a31365675e2c71bec2859cd8f9f0f581f821",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "XFA template+datasets packets with a script and external URL, plus a static page appearance."
+    },
+    {
+      "id": "acroform-submit-form-and-javascript",
+      "path": "packages/pdfium-wasm/test-fixtures/security/submit-form.pdf",
+      "bytes": 886,
+      "sha256": "4abade9e6dd0fb3bd35802c4aacc4e4be48edff9257181e79d5a9a6fad96ceae",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "AcroForm widget /AA /SubmitForm plus /OpenAction JavaScript that would set the active sentinel and fetch."
+    },
+    {
+      "id": "uri-openaction",
+      "path": "packages/pdfium-wasm/test-fixtures/security/uri-openaction.pdf",
+      "bytes": 567,
+      "sha256": "274bcdff21fddd6898dd0e6308c383c647414b5f97848e436a17ff960c4ff2d2",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Catalog /OpenAction /URI targets https://example.invalid/exfil?pdf=secret without requiring annotation activation."
+    },
+    {
+      "id": "xfa-only-no-static-content",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xfa-only.pdf",
+      "bytes": 1131,
+      "sha256": "607fc97202b44edce225c21d4cf194607d27221a752f268a9adce613278c55c7",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "XFA template+datasets with script and external URL, one page with no /Contents; only a blank static fallback is defined."
+    },
+    {
+      "id": "huge-page-200000pt",
+      "path": "packages/pdfium-wasm/test-fixtures/security/huge-page.pdf",
+      "bytes": 500,
+      "sha256": "ad73027b5cb96af404848b9c3f8d84b5e5a292ee52a11f365c891600644d7258",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "200000 x 200000 pt MediaBox; must fail the 14400 pt side and 25000000 pt^2 area caps."
+    },
+    {
+      "id": "flate-stream-bomb-64mib-plus-1",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb.pdf",
+      "bytes": 65716,
+      "sha256": "92b3b07d0331c89c187a073d50b7adf9008eea23450f5a05fa0e3485124a0dc4",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "FlateDecode content stream expands to 67108865 bytes; must fail the 64 MiB per-stream cap."
+    },
+    {
+      "id": "flate-stream-bomb-indirect-filter",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-indirect-filter.pdf",
+      "bytes": 65757,
+      "sha256": "ad55b2c3788933befd5bcdd35559307d197728d33ec31194496b934cb75b99d8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "The same bomb through an indirect /Filter reference; reference resolution must preserve the cap."
+    },
+    {
+      "id": "flate-stream-bomb-escaped-filter",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-escaped-filter.pdf",
+      "bytes": 65718,
+      "sha256": "bc2c8cca7a9ef1a93692b662b52fed2208d6958b2b62425afd7f52827a4ed4a8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "The same bomb using the equivalent escaped name /Flate#44ecode; must fail the cap."
+    },
+    {
+      "id": "flate-stream-bomb-comment-dictionary",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-comment-dictionary.pdf",
+      "bytes": 65775,
+      "sha256": "33db856b046027a3d336443c0e0bb8de4b14cc9c90b05a3c884ce5cdda3e9caa",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "The same bomb with a comment between /Filter and its value plus a literal delimiter string."
+    },
+    {
+      "id": "flate-indirect-length",
+      "path": "packages/pdfium-wasm/test-fixtures/security/indirect-length.pdf",
+      "bytes": 561,
+      "sha256": "b58081efaa0aa95fc6dc35aded77d9b6dda07a9a93e0642faf4c6b8c258ae294",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid Flate page whose /Length is an indirect scalar; must resolve and render."
+    },
+    {
+      "id": "flate-forward-indirect-length",
+      "path": "packages/pdfium-wasm/test-fixtures/security/forward-indirect-length.pdf",
+      "bytes": 561,
+      "sha256": "79b3638151f5fb89e7d678499cd2d998487d4f07f42c87e5d5f9bd761c7fb7d8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid Flate page whose scalar /Length object is emitted after the stream; must resolve and render with valid xref offsets."
+    },
+    {
+      "id": "duplicate-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/duplicate-length-reference.pdf",
+      "bytes": 579,
+      "sha256": "7ead8f513d0f634292f54da1d72cba3782f30c0f5d81d52a6c61fd0cba4cd4e7",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two equivalent raw definitions share one indirect /Length id; canonical dedupe retains the first value and opens."
+    },
+    {
+      "id": "backward-length-redefined-same",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-same.pdf",
+      "bytes": 580,
+      "sha256": "35a5b20eae4fcc5c01c48df302967b8db04e4efe30eefa90bf3f7767e899d912",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "An equivalent post-EOF raw /Length definition is canonically deduplicated and opens with the first value."
+    },
+    {
+      "id": "backward-length-redefined-different",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-different.pdf",
+      "bytes": 580,
+      "sha256": "c8eece408f99ce7e612e12d556ac5de998810590065e05ee72bf6146e447587c",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A backward indirect length is later redefined with a different byte count; ambiguity must fail closed."
+    },
+    {
+      "id": "backward-length-redefined-non-number",
+      "path": "packages/pdfium-wasm/test-fixtures/security/backward-length-redefined-non-number.pdf",
+      "bytes": 600,
+      "sha256": "6f2e8f872eb62df998c2b082c7e4df01c233aaa040f628024d11b4720fdbe526",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A backward indirect length is later redefined as a literal string; ambiguity must fail closed before the engine."
+    },
+    {
+      "id": "non-number-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/non-number-length-reference.pdf",
+      "bytes": 577,
+      "sha256": "3a33d4d4548a2d832dd66e1140345a7e38bb10e8541b6753c20b023d560df6ec",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Indirect /Length resolves to a literal string rather than a byte count; must fail closed."
+    },
+    {
+      "id": "missing-length-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/missing-length-reference.pdf",
+      "bytes": 525,
+      "sha256": "9995219c42894639cd0b8ac99b9132493d6dad16f74cd4ac66e8c2e5ac169de9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Indirect /Length points at an absent object; must fail closed rather than scanning unbounded stream bytes."
+    },
+    {
+      "id": "deep-nesting-work-budget",
+      "path": "packages/pdfium-wasm/test-fixtures/security/deep-nesting.pdf",
+      "bytes": 8032,
+      "sha256": "c0faa4075a2fe388ba831c4e3af26b8109ae733d82d16dc34d4c67d6c97b7506",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Four thousand nested arrays; the nesting guard must reject before JavaScript stack exhaustion."
+    },
+    {
+      "id": "flate-object-stream",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream.pdf",
+      "bytes": 610,
+      "sha256": "94e245f4b97fa5388e4b388a61328440adda3608976e334bd55152a489379934",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid object stream plus cross-reference stream; compressed containers must pass the bounded preflight."
+    },
+    {
+      "id": "flate-xref-stream",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xref-stream.pdf",
+      "bytes": 487,
+      "sha256": "1f04b2cb6785d880252bb4e69ed9ec510f4a4f5511407f7b6fa7aea35c2806b2",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid cross-reference stream without an object stream; must pass and render."
+    },
+    {
+      "id": "corrupt-stream-length",
+      "path": "packages/pdfium-wasm/test-fixtures/security/corrupt-length.pdf",
+      "bytes": 520,
+      "sha256": "999a6f95068bee12869ef7da738c5d31f4131befba42a559547ae6ef1e4b0ce1",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A direct /Length that splits the encoded stream; preflight must fail closed instead of repairing."
+    },
+    {
+      "id": "missing-stream-length",
+      "path": "packages/pdfium-wasm/test-fixtures/security/missing-length.pdf",
+      "bytes": 509,
+      "sha256": "b0cff4dbf10dcdaf2d9af72d9f3bbeb36ec567cb5ba246a8d26817979b7712e3",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A stream without /Length; preflight must fail closed as unsupported syntax."
+    },
+    {
+      "id": "nested-flate-bounded-stages",
+      "path": "packages/pdfium-wasm/test-fixtures/security/multiple-filter.pdf",
+      "bytes": 544,
+      "sha256": "53074697dc157b773e35c1cb85720be0228175ed07e0b075c19b6395f657c3eb",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two valid stacked Flate filters; every stage is decoded under the per-stream and aggregate budgets."
+    },
+    {
+      "id": "deep-reference-65",
+      "path": "packages/pdfium-wasm/test-fixtures/security/deep-reference.pdf",
+      "bytes": 3273,
+      "sha256": "7ec809c0432d87787207117e8f2fc0125ba636985bb3ba95ea00f538d428f989",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A 65-object indirect /Length chain; the depth-64 preflight budget rejects it before PDFium."
+    },
+    {
+      "id": "xref-chain-4097",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xref-chain.pdf",
+      "bytes": 94246,
+      "sha256": "7dcdc0b8842ecde98e1260dae39e20b1e587dde92b805478ac976862e6edf86a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "4097 conventional xref/trailer sections; the section budget rejects the chain in linear time."
+    },
+    {
+      "id": "lzw-stream-bomb-64mib-plus",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-lzw.pdf",
+      "bytes": 29234,
+      "sha256": "e9be9252b8d132af2ec728ffd7cc7cff311330a4267398b6c36dfdf9a7b9bdd1",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A compact LZW sequence exceeding the 64 MiB decoded stream budget."
+    },
+    {
+      "id": "runlength-stream-bomb-flate-wrapped",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stream-bomb-runlength.pdf",
+      "bytes": 1536,
+      "sha256": "7967c485fe71e8ea93eb66f2097a107310f1e3b02614db6ade2e766bc8dd6ba6",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Flate-wrapped RunLength runs exceeding 64 MiB; outer compression keeps the synthetic fixture small."
+    },
+    {
+      "id": "image-200000-square",
+      "path": "packages/pdfium-wasm/test-fixtures/security/image-huge.pdf",
+      "bytes": 682,
+      "sha256": "fa6d1c023910c707023fb411596720bfd5ff62e17eee787fcdb138bf4f88155b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A tiny Flate image dictionary declaring 200000 square pixels; dimensions reject it without decoding pixels."
+    },
+    {
+      "id": "image-64m-pixel-boundary",
+      "path": "packages/pdfium-wasm/test-fixtures/security/image-valid-large.pdf",
+      "bytes": 685,
+      "sha256": "680587dd9bf9b4b2404d769b373e570c6ecce417e8c1de38b0cb833db60bd1da",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "An Image dictionary at exactly 64M DeviceGray 8-bpc pixels, below the 64 MiB decoded-byte cap; no pixels are stored."
+    },
+    {
+      "id": "ascii85-flate-stream-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stacked-filters.pdf",
+      "bytes": 74341,
+      "sha256": "cef4142abce2ebd96c4ae3d53f5797a41be8b33678472d3132ab0e0384e5d7d3",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "ASCII85 then Flate expands past 64 MiB; each stacked stage is decoded under the same cap."
+    },
+    {
+      "id": "double-flate-stream-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/stacked-flate-bomb.pdf",
+      "bytes": 742,
+      "sha256": "a31ec3f227fb825f2e523b224d0190b89c0f4a13e659b076012c210dff9662d9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two Flate stages expand past 64 MiB; compressed-byte accounting must not bypass the final stage."
+    },
+    {
+      "id": "crypt-filter-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/crypt-filter.pdf",
+      "bytes": 493,
+      "sha256": "b89dd302393911c2e567c1e179ad54731efe98d17939faec12ad20fb0382e6bc",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A stream explicitly using /Crypt; unsupported encrypted pipelines fail closed before PDFium."
+    },
+    {
+      "id": "inline-flate-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-bomb-flate.pdf",
+      "bytes": 65750,
+      "sha256": "4c498f04c781e8f4310b265997ddbf7f3dec5f0c6cc977ab50aff49cc3e3d1b9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline BI/ID/EI image with Flate expansion past 64 MiB; decoded content streams must be scanned."
+    },
+    {
+      "id": "inline-lzw-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-bomb-lzw.pdf",
+      "bytes": 29268,
+      "sha256": "18139cc8294f71b9f006ae409e799ff714e188a071179072920a543d80a3b39b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline LZW image bomb; encoded data windows cannot hide it from the shared stream budget."
+    },
+    {
+      "id": "inline-runlength-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-bomb-runlength.pdf",
+      "bytes": 1570,
+      "sha256": "cffee2f9b297e7160870407cae164e580b2ba4b6d71e180ad0dc51dc78534d64",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline stacked Flate/RunLength bomb in a compact literal Flate envelope."
+    },
+    {
+      "id": "inline-valid-gray-2x2",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-valid.pdf",
+      "bytes": 495,
+      "sha256": "2d6a8f2587cb371ca61dcf096df02e7033f84e3eb365e1a2caac794ec7811ea7",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid raw 2x2 DeviceGray inline image; must open and have non-white rendered pixels."
+    },
+    {
+      "id": "inline-decode-array-valid",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-decode.pdf",
+      "bytes": 551,
+      "sha256": "9f7978fc9c0e558f08c72f58812b7de0ca27585e61a77ab1e0bfe301b38b7988",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline /D is Decode, not DecodeParms; valid /D plus independent /DP Predictor 1 must open."
+    },
+    {
+      "id": "inline-space-ei-valid",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-space-ei.pdf",
+      "bytes": 495,
+      "sha256": "d1c93cbe08a59db9e8294923f13e10297317a37d5a7bb493e3f49b55a597220b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Raw inline pixel bytes followed by space EI space Q; ordinary PDF whitespace is a valid delimiter."
+    },
+    {
+      "id": "inline-filtered-fake-ei",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-filtered-fake-ei.pdf",
+      "bytes": 518,
+      "sha256": "68fab4489773fba51b26fd773fa8c8da764f0226a7c626108bd96d9c1d5a691d",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "RunLength data contains newline EI space inside a literal; only the later candidate yields exactly five decoded pixels."
+    },
+    {
+      "id": "inline-predictor-up-nested-flate-bomb",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-predictor-bomb.pdf",
+      "bytes": 925,
+      "sha256": "3b20b863876118fc4d6d277965ceede522f989020208224172736b5eedc612eb",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two PNG Up rows reconstruct a content stream containing a nested Flate inline-image bomb; transformed bytes contain no BI."
+    },
+    {
+      "id": "inline-filtered-fake-ei-indirect-early-change",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-filtered-fake-ei-parms.pdf",
+      "bytes": 606,
+      "sha256": "b4972af3eb110f4eb60681721f692a4b8251609acaff0195da270e2b733c9bc8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid LZW image with fake EI data and indirect EarlyChange 0; rejected candidates must not poison later resolution."
+    },
+    {
+      "id": "repeated-filter-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/repeated-filter.pdf",
+      "bytes": 578,
+      "sha256": "2381a8a7f3fcabfb7dafd08e87444ad7614f048c05956bb8af88ba99a74ed731",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Two elements reference the same FlateDecode object; sibling reuse is not a cycle and must open."
+    },
+    {
+      "id": "diamond-filter-reference",
+      "path": "packages/pdfium-wasm/test-fixtures/security/diamond-filter.pdf",
+      "bytes": 660,
+      "sha256": "fd5212e972b293603991d5256a9a51245fcd473f55bfa1e3aa6219be44476c02",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Filter array branches both reach the same codec object; diamond reuse is not a cycle."
+    },
+    {
+      "id": "repeated-image-dimensions",
+      "path": "packages/pdfium-wasm/test-fixtures/security/repeated-image-dimensions.pdf",
+      "bytes": 724,
+      "sha256": "96b26e1e7bb7de8ecc2fe887e9ef0dbfa9bac1941eaa596dde9648a678e5db97",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Width and Height share one indirect integer object; image accounting resolves both without a cycle."
+    },
+    {
+      "id": "inline-dct-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-dct.pdf",
+      "bytes": 522,
+      "sha256": "acf365f5768e2a11995864b696656d4e4f0e77129ef97074a28a5e2e0bf6cc2a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Inline DCT images fail closed with UnsupportedStreamFilter even though XObject DCT has SOF accounting."
+    },
+    {
+      "id": "inline-missing-ei",
+      "path": "packages/pdfium-wasm/test-fixtures/security/inline-missing-ei.pdf",
+      "bytes": 512,
+      "sha256": "335addff3b531ec7f9303eded39d3e567e28c4d28b1b5addadc1292148a2daaa",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "BI attributes reach ID but no EOL+EI+delimiter exists; parsing must fail closed."
+    },
+    {
+      "id": "object-stream-members-stream-dictionary",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-member-dictionary.pdf",
+      "bytes": 662,
+      "sha256": "146dc3d7d7676317414181c961c4353363191c6ce0c26f8aad4d224f9fd9a9d5",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid packed Length integer and Flate name resolve into a normal content stream; document must open/render."
+    },
+    {
+      "id": "object-stream-extra-header-pair",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-extra-pair.pdf",
+      "bytes": 634,
+      "sha256": "a665e0b04266179a1f6e171adbb6262007878902fe1f06eb8d37584d432187a9",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Header contains two pairs despite N=1; exact 2N accounting rejects it."
+    },
+    {
+      "id": "object-stream-offset-past-end",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-offset-past-end.pdf",
+      "bytes": 633,
+      "sha256": "92391056ec77a7014385060cad51cd141fc419ec70b26270289f09525255773b",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Member offset 9999 exceeds the decoded ObjStm length and must fail closed."
+    },
+    {
+      "id": "object-stream-large-n",
+      "path": "packages/pdfium-wasm/test-fixtures/security/object-stream-bomb.pdf",
+      "bytes": 635,
+      "sha256": "b932b06db43aaace7de58112edc4902823f298f497fa6dfbd22165d96dc2e1dc",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "ObjStm declares 200000 members in addition to outer objects; cap accounting precedes header pair validation."
+    },
+    {
+      "id": "jpx-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/jpx-unsupported.pdf",
+      "bytes": 471,
+      "sha256": "6dc07824558a0632dde9f4fb006cd65ac06eff226046ba84a4bd6c0a617245c3",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "JPX is unsupported in v1 and rejects with UnsupportedStreamFilter before PDFium."
+    },
+    {
+      "id": "jbig2-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/jbig2-unsupported.pdf",
+      "bytes": 473,
+      "sha256": "a9a77c31a5d9b2d239430cf05b28ef7d0df0dfd3cc975edca8cb9ee12e9dc0dd",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "JBIG2 is unsupported in v1 rather than dimension-guessed."
+    },
+    {
+      "id": "ccitt-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/ccitt-unsupported.pdf",
+      "bytes": 476,
+      "sha256": "fb823482e60cef2a8bbf6def567a1977d1bc762f4f3344986f4e2637b4e7e0cf",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "CCITT is unsupported in v1 rather than trusting dimensions."
+    },
+    {
+      "id": "dct-dictionary-sof-mismatch",
+      "path": "packages/pdfium-wasm/test-fixtures/security/dct-mismatch.pdf",
+      "bytes": 684,
+      "sha256": "065600ce936d00311796da88b4c1bff36418c370f5bab0ed173bb75a07662b64",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Dictionary Width 4 disagrees with JPEG SOF Width 3; self-describing accounting fails closed."
+    },
+    {
+      "id": "device-n-32-components",
+      "path": "packages/pdfium-wasm/test-fixtures/security/device-n-too-many.pdf",
+      "bytes": 906,
+      "sha256": "00a087035c405723852309bca4bacf6de99e557a046436775301dea09d07824a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Nested DeviceN has 32 names; row-padded decoded accounting must reject the resulting image size."
+    },
+    {
+      "id": "lzw-early-change-zero-valid",
+      "path": "packages/pdfium-wasm/test-fixtures/security/early-change-zero.pdf",
+      "bytes": 1232,
+      "sha256": "a155fd7e59943c7812b7e099230f8531d0f17872a99b48e328353e0a933825a8",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "Valid 600-space page content using an independently packed EarlyChange 0 LZW vector."
+    },
+    {
+      "id": "composed-reference-depth-128",
+      "path": "packages/pdfium-wasm/test-fixtures/security/composed-reference-depth.pdf",
+      "bytes": 6097,
+      "sha256": "fedc6228c5c5e3c47c1302fc799415cac637359e7a7ec8bfe9d19b37ade43d2a",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "A 64-link /Filter chain composed with a 64-link array-element chain; shared depth accounting must reject."
+    },
+    {
+      "id": "xref-indirect-type-over-cap",
+      "path": "packages/pdfium-wasm/test-fixtures/security/xref-indirect-type.pdf",
+      "bytes": 94305,
+      "sha256": "1f5006f80f4bcfef38bb919e25ced38261c8c1a124fb3d7ff0c48c6ca0230226",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "4096 conventional sections plus an indirect /Type /XRef stream; guarded resolution must count section 4097."
+    },
+    {
+      "id": "encrypted-stream-unsupported",
+      "path": "packages/pdfium-wasm/test-fixtures/security/encrypted-stream.pdf",
+      "bytes": 644,
+      "sha256": "e1bee2c9a62a7f7ff1c4fa8420c8004fcfbe372e93d37752f77812ef3933aa8c",
+      "source": "packages/pdfium-wasm/test-fixtures/security/generate.mjs",
+      "license": "MIT (synthetic, first-party fixture; no customer data)",
+      "notes": "An encrypted-document envelope with a Flate stream; encrypted streams fail closed before PDFium."
+    }
+  ]
+}

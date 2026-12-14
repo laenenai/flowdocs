@@ -28,6 +28,13 @@ type DocumentMember struct {
 	AddedAt    pgtype.Timestamptz
 }
 
+type PdfDocument struct {
+	DocumentID string
+	Title      string
+	CreatedBy  pgtype.Text
+	CreatedAt  pgtype.Timestamptz
+}
+
 type Person struct {
 	ID        string
 	Label     string

@@ -29,7 +29,9 @@
   ],
   "scripts": {
     "build": "tsup",
+    "prebuild": "npm run build -w flowdoc-pdf",
     "prepack": "npm run build",
+    "pretypecheck": "npm run build -w flowdoc-pdf",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests"
   },
@@ -52,6 +54,7 @@
     "@lexical/table": "0.54.0",
     "@lexical/utils": "0.54.0",
     "@lexical/yjs": "0.54.0",
+    "flowdoc-pdf": "0.1.0",
     "lexical": "0.54.0",
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.33"

@@ -25,6 +25,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="header-actions">
           {user ? (
             <>
+              <Link className="button button-small" to="/pdf">
+                PDF review
+              </Link>
               <span className="user-chip" title={user.email}>
                 <span
                   className="user-dot"

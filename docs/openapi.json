@@ -3,7 +3,7 @@
   "info": {
     "title": "FlowDoc Collaboration API",
     "version": "0.1.0",
-    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
+    "description": "HTTP API for the FlowDoc collaborative document server. Application data and document routes require a verified JWT; document content routes require a bucket/prefix-scoped document token, while bucket administration and cross-bucket moves require a short-lived service-admin JWT. Operational endpoints are intentionally unauthenticated exceptions: GET /api/health, GET /api/ready, GET /metrics, POST /api/csp-report, and the OpenAPI/discovery surfaces (/openapi.json, /docs, /api). Hocuspocus WebSocket synchronization is documented separately and is not part of this HTTP contract.",
     "license": {
       "name": "Proprietary"
     },
@@ -102,6 +102,43 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/csp-report": {
+      "post": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Submit a sanitized CSP violation report",
+        "description": "Unauthenticated, rate-limited CSP Level 2 and Level 3 report intake with an 8 KiB body cap. Report URIs and samples are never logged or stored.",
+        "operationId": "submitCspReport",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/csp-report": {},
+            "application/reports+json": {},
+            "application/json": {},
+            "text/plain": {}
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Report accepted for sanitized telemetry"
+          },
+          "400": {
+            "description": "Malformed report"
+          },
+          "413": {
+            "description": "Report exceeds 8 KiB"
+          },
+          "415": {
+            "description": "Unsupported report media type"
+          },
+          "429": {
+            "description": "Client report limit exceeded"
           }
         }
       }
@@ -361,6 +398,52 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/pdf-documents": {
+      "post": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Create a standalone PDF document",
+        "description": "Creates a plain document with a fresh UUID and empty state, without tree metadata or client-supplied ownership. Requires write capability in the token scope.",
+        "operationId": "createPdfDocument",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePdfDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created standalone PDF document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfDocumentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -1356,6 +1439,50 @@
         }
       }
     },
+    "/api/documents/{id}/comments/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Comments"
+        ],
+        "summary": "Stream comment-change events over Server-Sent Events",
+        "description": "One SSE stream per open comments surface. The document is authorized for read before the stream opens; a denial is the comments API's JSON error. Each message is an identifier-only comment change event, so the client refetches through the comments API. Heartbeats arrive every 25 seconds; the stream closes on token expiry or slow-client backpressure. This stream is not a replay log.",
+        "operationId": "streamCommentEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of identifier-only comment change events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/documents/{id}/comments/{threadId}/replies": {
       "parameters": [
         {
@@ -1532,6 +1659,51 @@
           "$ref": "#/components/parameters/DocumentId"
         }
       ],
+      "get": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "List document assets",
+        "operationId": "listAssets",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live assets for the document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "assets"
+                  ],
+                  "properties": {
+                    "assets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AssetSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
       "post": {
         "tags": [
           "Assets"
@@ -1722,6 +1894,202 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/assets/{assetId}/annotations": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/AssetId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "List live PDF annotations",
+        "description": "Returns live annotations for this document and asset in stable creation order. Requires read capability; soft-deleted rows are omitted.",
+        "operationId": "listPdfAnnotations",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live PDF annotations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Create a PDF annotation",
+        "description": "Creates a mark on a zero-based page of this PDF asset. Requires comment capability. The actor and asset are taken from the verified token and route, never from a client-supplied authorId. The page must exist in the asset, quads are capped at 256, and quotes at 8 KiB of UTF-8.",
+        "operationId": "createPdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePdfAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created PDF annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/documents/{id}/assets/{assetId}/annotations/{annotationId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DocumentId"
+        },
+        {
+          "$ref": "#/components/parameters/AssetId"
+        },
+        {
+          "name": "annotationId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          }
+        }
+      ],
+      "patch": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Update a PDF annotation",
+        "description": "Requires comment capability. The author may update their own annotation; another actor also needs the document write (edit) capability. The annotation must remain on the same document and asset, and authorId never changes.",
+        "operationId": "updatePdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePdfAnnotationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated PDF annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfAnnotation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Assets"
+        ],
+        "summary": "Soft-delete a PDF annotation",
+        "description": "Requires comment capability. The author may delete their own annotation; another actor also needs document write (edit). Deleting hides the row from lists and PDF-comment anchor checks without deleting any comment thread.",
+        "operationId": "deletePdfAnnotation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Soft-deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -4462,6 +4830,39 @@
           }
         }
       },
+      "CreatePdfDocumentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      },
+      "PdfDocumentResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      },
       "DocumentSummary": {
         "type": "object",
         "required": [
@@ -4962,6 +5363,215 @@
           }
         }
       },
+      "PdfRect": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          },
+          "h": {
+            "type": "number"
+          }
+        },
+        "description": "Rectangle in PDF user-space points."
+      },
+      "PdfAnnotationGeometry": {
+        "type": "object",
+        "properties": {
+          "quads": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/PdfRect"
+            }
+          },
+          "rect": {
+            "$ref": "#/components/schemas/PdfRect"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "x",
+                "y"
+              ],
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "description": "Geometry in PDF points. All coordinates must be finite."
+      },
+      "PdfAnnotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "assetId",
+          "page",
+          "kind",
+          "geometry",
+          "quote",
+          "style",
+          "authorId",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Zero-based page index in this asset."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "Covered text, capped at 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Opaque host-defined rendering hints."
+          },
+          "authorId": {
+            "type": "string",
+            "description": "Verified token actor; immutable after creation."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PdfAnnotationsResponse": {
+        "type": "object",
+        "required": [
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdfAnnotation"
+            }
+          }
+        }
+      },
+      "CreatePdfAnnotationRequest": {
+        "type": "object",
+        "required": [
+          "page",
+          "kind",
+          "geometry",
+          "quote",
+          "style"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "At most 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "UpdatePdfAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "highlight",
+              "underline",
+              "strikeout",
+              "pin",
+              "rect",
+              "ink"
+            ]
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/PdfAnnotationGeometry"
+          },
+          "quote": {
+            "type": "string",
+            "description": "At most 8 KiB of UTF-8."
+          },
+          "style": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
       "CommentAnchor": {
         "oneOf": [
           {
@@ -4969,8 +5579,46 @@
           },
           {
             "$ref": "#/components/schemas/ImageCommentAnchor"
+          },
+          {
+            "$ref": "#/components/schemas/PdfCommentAnchor"
           }
         ]
+      },
+      "CommentEvent": {
+        "type": "object",
+        "description": "Identifier-only comment change event carried on the comments SSE stream (event: comments). Never carries comment bodies or authors; listeners refetch the thread through the comments API.",
+        "required": [
+          "documentId",
+          "threadId",
+          "kind",
+          "at"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "deleted"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "annotationId": {
+            "type": "string",
+            "description": "Reserved for the annotation viewer."
+          }
+        }
       },
       "TextCommentAnchor": {
         "type": "object",
@@ -5010,6 +5658,35 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          }
+        }
+      },
+      "PdfCommentAnchor": {
+        "type": "object",
+        "required": [
+          "kind",
+          "assetId",
+          "annotationId",
+          "page"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "pdf"
+          },
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "annotationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Zero-based PDF page index."
           }
         }
       },
@@ -5219,12 +5896,23 @@
             "minimum": 0,
             "maximum": 1
           },
+          "annotationId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Existing live PDF annotation linked to this thread; supply with assetId and page. The annotation must belong to the same document and asset or the request returns 404."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Zero-based PDF page index; supply with assetId and annotationId. A page different from the live annotation returns 422 with code PdfAnnotationPageMismatch."
+          },
           "blockId": {
             "type": "string",
             "description": "Optional template block association."
           }
         },
-        "description": "Provide quote for a text thread, or assetId with x/y for an image thread."
+        "description": "Provide quote for a text thread, assetId with x/y for an image thread, or assetId with annotationId/page for a PDF thread."
       },
       "CreateReplyRequest": {
         "type": "object",

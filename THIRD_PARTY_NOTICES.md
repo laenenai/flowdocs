@@ -82,3 +82,21 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## PDFium / @hyzyla/pdfium
+
+The PDF viewer ships the pinned `@hyzyla/pdfium@3.0.1` WebAssembly engine
+(pdfium-lib `8046d`, PDFium `chromium/8046`). The wrapper is MIT-licensed;
+PDFium and its statically linked native components are distributed under the
+licenses recorded in the vendored notice files.
+
+The full texts ship with the engine package at:
+
+- `packages/pdfium-wasm/vendor/pdfium/LICENSE.md`
+- `packages/pdfium-wasm/vendor/pdfium/THIRD_PARTY_NOTICES.md`
+- `packages/pdfium-wasm/vendor/pdfium/provenance.json`
+
+`npm run app:build` copies those files into the built SPA under
+`pdfium-notices/` so the deployed viewer carries the same notices as the npm
+package. The engine is pinned by artifact hashes and reviewed in
+`docs/security/PDFIUM-BUILD-EXCEPTION.md`.

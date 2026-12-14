@@ -34,9 +34,14 @@ function replaceThread(
   return copy;
 }
 
+/** Coalescing window for bursts of live comment events before a refresh. */
+const EVENT_REFRESH_DEBOUNCE_MS = 100;
+
 /**
  * Loads and mutates comment threads through an injected adapter. The adapter
  * can talk to any server; the editor only keeps the mark ids in the document.
+ * When the adapter offers `subscribe`, live events trigger one debounced
+ * refresh per burst; polling (if configured) remains the fallback.
  */
 export function useComments(
   adapter: CommentsAdapter | null,
@@ -112,6 +117,45 @@ export function useComments(
   const refresh = useCallback(() => {
     setRefreshNonce((value) => value + 1);
   }, []);
+
+  // Live events, when the adapter supports them: subscribe on mount and
+  // coalesce each burst of events into a single debounced refresh. Polling,
+  // if configured, keeps running either way, so a missing subscribe or a
+  // stream that fails to start falls back to it.
+  useEffect(() => {
+    if (adapter === null || adapter.subscribe === undefined) {
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        if (mountedRef.current) {
+          refresh();
+        }
+      }, EVENT_REFRESH_DEBOUNCE_MS);
+    };
+
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = adapter.subscribe(documentId, scheduleRefresh);
+    } catch {
+      // A live stream that cannot even start must not crash the editor;
+      // the poll interval, if any, keeps the threads fresh instead.
+    }
+
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsubscribe?.();
+    };
+  }, [adapter, documentId, refresh]);
 
   const createThread = useCallback(
     async (input: CreateCommentInput) => {

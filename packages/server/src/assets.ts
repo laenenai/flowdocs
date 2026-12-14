@@ -8,6 +8,21 @@ import {
 import sharp, {type Metadata} from 'sharp';
 
 import {
+  AssetTooLargeError,
+  looksLikePdf,
+  parsePdfIsolated,
+  PDF_PARSE_BUDGET_MS,
+  type ProcessedPdf,
+} from './pdf-parse.js';
+export {
+  AssetTooLargeError,
+  looksLikePdf,
+  PDF_PARSE_BUDGET_MS,
+  processPdf,
+} from './pdf-parse.js';
+export type {PdfLimits, ProcessedPdf} from './pdf-parse.js';
+
+import {
   ASSET_ENCRYPTION_SCHEME,
   assetDekWrapContext,
   assetEncryptionContext,
@@ -34,13 +49,19 @@ import type {
   AssetSummary,
   AssetVariantName,
   AssetVariantSummary,
+  PdfAssetMetadata,
   StoredAssetVariantName,
 } from './assets-types.js';
-import {sortAssetVariants} from './assets-types.js';
+import {
+  PDF_MAX_BYTES,
+  PDF_MAX_PAGES,
+  sortAssetVariants,
+} from './assets-types.js';
 import {
   applyAssetOutputFormat,
   assetOutputMatchesMime,
   generateAssetVariants,
+  type GeneratedAssetVariant,
 } from './assets-variants.js';
 import {getKeyProvider, unwrapKeyWithProvider} from './crypto.js';
 import {env} from './env.js';
@@ -50,13 +71,6 @@ import {operationalError} from './observability.js';
 const ASSET_DEK_BYTES = 32;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export class AssetTooLargeError extends Error {
-  constructor(message = 'Asset is too large', options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'AssetTooLargeError';
-  }
-}
 
 /**
  * A caller-supplied asset id is already used. Ids are global primary keys, so
@@ -236,6 +250,10 @@ function summaryOf(record: AssetSummary): AssetSummary {
     height: record.height,
     sha256: record.sha256,
     createdAt: record.createdAt,
+    ...(record.pageCount === undefined ? {} : {pageCount: record.pageCount}),
+    ...(record.pdfMetadata === undefined
+      ? {}
+      : {pdfMetadata: record.pdfMetadata}),
     variants: [],
   };
 }
@@ -287,15 +305,52 @@ async function prepareAssetObject(
   };
 }
 
+/** The normalized shape both processed kinds map onto for storage. */
+type PreparedAssetSource = {
+  data: Buffer;
+  mimeType: AssetMimeType;
+  width: number;
+  height: number;
+  sha256: string;
+  pageCount: number | null;
+  pdfMetadata: PdfAssetMetadata | null;
+};
+
 export async function storeProcessedAsset(
   documentId: string,
-  processed: ProcessedImage,
+  processed: ProcessedImage | ProcessedPdf,
   options: {assetId?: string; createdBy?: string | null} = {},
 ): Promise<AssetSummary> {
   if (options.assetId !== undefined && !UUID_RE.test(options.assetId)) {
     throw new Error('Invalid asset id');
   }
-  const generated = await generateAssetVariants(processed);
+  let source: PreparedAssetSource;
+  let generated: GeneratedAssetVariant[];
+  if ('mimeType' in processed) {
+    generated = await generateAssetVariants(processed);
+    source = {
+      data: processed.data,
+      mimeType: processed.mimeType,
+      width: processed.width,
+      height: processed.height,
+      sha256: processed.sha256,
+      pageCount: null,
+      pdfMetadata: null,
+    };
+  } else {
+    // PDFs are full-only: sharp never runs on the bytes, and no thumb/medium
+    // variants are generated. The client renders its own page-1 thumbnail.
+    generated = [];
+    source = {
+      data: processed.bytes,
+      mimeType: 'application/pdf',
+      width: processed.width,
+      height: processed.height,
+      sha256: createHash('sha256').update(processed.bytes).digest('hex'),
+      pageCount: processed.pageCount,
+      pdfMetadata: processed.metadata,
+    };
+  }
   const assetId = options.assetId ?? randomUUID();
   const createdBy = options.createdBy ?? null;
   const attemptId = randomUUID();
@@ -304,7 +359,7 @@ export async function storeProcessedAsset(
     assetId,
     documentId,
     'full',
-    processed,
+    source,
     attemptId,
   );
   const variantObjects = await Promise.all(
@@ -340,6 +395,8 @@ export async function storeProcessedAsset(
     sha256: fullObject.sha256,
     width: fullObject.width,
     height: fullObject.height,
+    pageCount: source.pageCount,
+    pdfMetadata: source.pdfMetadata,
     encryption: ASSET_ENCRYPTION_SCHEME,
     wrappedDek: fullObject.wrappedDek,
     keyVersion: fullObject.keyVersion,
@@ -438,12 +495,35 @@ export async function storeProcessedAsset(
   }
 }
 
+export type UploadAssetOptions = {
+  /**
+   * Test seam for a deterministic synchronous parser such as processPdf.
+   * Production callers omit this option and always use the isolated worker.
+   */
+  parsePdf?: (input: Buffer) => Promise<ProcessedPdf>;
+};
+
 export async function uploadAsset(
   documentId: string,
   input: Buffer,
   createdBy: string | null = null,
+  options: UploadAssetOptions = {},
 ): Promise<AssetSummary> {
-  return storeProcessedAsset(documentId, await processImage(input), {createdBy});
+  const parsePdf =
+    options.parsePdf ??
+    ((pdf: Buffer) =>
+      parsePdfIsolated(pdf, {
+        maxBytes: PDF_MAX_BYTES,
+        maxPages: PDF_MAX_PAGES,
+        parseBudgetMs: PDF_PARSE_BUDGET_MS,
+      }));
+  // The sniff decides the pipeline; the request Content-Type is never
+  // consulted. A PDF bypasses sharp entirely, and everything else keeps the
+  // existing image path with all of its limits unchanged.
+  const processed = looksLikePdf(input)
+    ? await parsePdf(input)
+    : await processImage(input);
+  return storeProcessedAsset(documentId, processed, {createdBy});
 }
 
 async function decryptStoredObject(

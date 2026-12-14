@@ -40,6 +40,93 @@ jobs:
 
       - run: mise run ci
 
+  pdfium-wasm:
+    name: pdfium wasm build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - run: mise install
+      - run: npm ci
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - run: mise exec -- cargo test
+        working-directory: packages/pdfium-wasm
+      - run: mise exec -- wasm-pack build --target web --release --out-dir pkg
+        working-directory: packages/pdfium-wasm
+      - run: test -f pkg/pdfium_wasm_bg.wasm
+        working-directory: packages/pdfium-wasm
+      - name: Assert PDFium security build flags and memory-only facade
+        run: |
+          node scripts/pdfium/fetch-pdfium.mjs
+          node scripts/pdfium/assert-security-build.mjs
+
+      - name: Resource-cap and codec regression tests
+        run: |
+          mise exec -- npx vitest run \
+            tests/resource-codecs.test.mjs \
+            tests/resource-objects.test.mjs \
+            tests/resource-pipelines.test.mjs \
+            tests/resource-images.test.mjs \
+            tests/resource-inline.test.mjs \
+            tests/resource-predictors.test.mjs \
+            tests/resource-retries.test.mjs \
+            tests/active-content.test.mjs \
+            tests/r2-stress.test.mjs
+        working-directory: packages/pdfium-wasm
+
+  pdf-e2e:
+    name: PDF showcase E2E (Chromium + WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - run: mise install
+      - run: npm ci
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - run: mise run pdf:build
+      - run: npm run build -w flowdoc-canonical
+      - run: npm run build -w flowdoc
+
+      - name: Install Playwright browsers and system dependencies
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Active-content browser proof (Chromium + WebKit)
+        run: npx playwright test --config=scripts/pdf-probe/playwright.config.ts active-content.spec.ts
+
+      - name: Responsive PDF layout proof (Chromium + WebKit)
+        run: npx playwright test --config=scripts/pdf-probe/playwright.config.ts toolbar-responsive.spec.ts comments-sheet.spec.ts
+
+      - name: Check isolated stack prerequisites
+        run: |
+          docker info
+          docker compose version
+          go version
+
+      # The harness starts and always removes a disposable, free-port Compose
+      # stack for Dex, Postgres, Redis, OpenBao, and SeaweedFS. Running without
+      # --browser makes either Chromium or WebKit failure fail this job.
+      - name: Start the isolated stack and run both browser proofs
+        run: |
+          rm -f docs/screenshots/pdf-showcase-chromium.png docs/screenshots/pdf-showcase-webkit.png
+          node scripts/pdf-e2e.mjs
+
+      - name: Upload PDF showcase screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-showcase-screenshots
+          path: docs/screenshots/pdf-showcase-*.png
+          if-no-files-found: warn
+          retention-days: 7
+
   parity:
     name: auth parity (JWT + OpenBao + S3)
     runs-on: ubuntu-latest
@@ -50,5 +137,48 @@ jobs:
         with:
           cache: true
       - run: npm ci
+      - run: npm run build -w flowdoc-canonical
       - run: npm run build -w @lexical-collab/server
       - run: mise run ci:parity
+
+  security:
+    name: supply chain (audit, licenses, SBOM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # The release checks inside security:check resolve a release base for
+      # the manifest gate. actions/checkout names the remote "origin", so the
+      # pushed/pr main revision is the base; full history is required for the
+      # merge-base diff.
+      RELEASE_BASE_REF: origin/main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      - run: npm ci
+
+      # cargo audit / cargo deny only run when packages/pdfium-wasm/Cargo.lock
+      # exists (fail-closed in security:check). Install the auditors from the
+      # same lockfile-pinned crates cargo itself uses; skipped on trees
+      # without the Rust crate.
+      - name: Install Rust supply-chain auditors (when the pdfium crate exists)
+        run: |
+          if [ -f packages/pdfium-wasm/Cargo.lock ]; then
+            mise exec -- cargo install --locked cargo-audit cargo-deny
+          fi
+
+      - run: npm run security:check
+
+      - run: npm run security:sbom
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cdx-json
+          path: reports/sbom.cdx.json
+          if-no-files-found: error
+

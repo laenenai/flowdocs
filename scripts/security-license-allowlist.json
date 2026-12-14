@@ -8,8 +8,12 @@
     "CC0-1.0",
     "0BSD",
     "BlueOak-1.0.0",
-    "MPL-2.0"
+    "MPL-2.0",
+    "Zlib"
   ],
+  "licenseRationales": {
+    "Zlib": "Accepted 2026-12-09 by the release security review (Task 1 review round 1, item 1). Dependency: pdf-lib@1.17.1 — the server's upload-time PDF metadata parser (packages/server/src/assets.ts) — depends on pako@1.0.11 (FlateDecode inflation), whose declared license expression is (MIT AND Zlib). License class: Zlib is a permissive, OSI-approved license in the same class as the already-allowed BSD licenses — attribution and notice only, no copyleft and no further obligations. An AND expression requires every branch to be covered, and MIT is already allowlisted. No other license is added with this change."
+  },
   "acceptedExceptions": [
     {
       "license": "LGPL-3.0-or-later",

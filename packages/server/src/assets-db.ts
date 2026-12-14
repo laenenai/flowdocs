@@ -7,6 +7,7 @@ import type {
   AssetVariantSummary,
   InsertAssetRecord,
   InsertAssetVariantRecord,
+  PdfAssetMetadata,
   StoredAssetVariantName,
 } from './assets-types.js';
 import {sortAssetVariants} from './assets-types.js';
@@ -21,6 +22,8 @@ type AssetRow = {
   sha256: string;
   width: number;
   height: number;
+  page_count: number | null;
+  pdf_metadata: PdfAssetMetadata | null;
   encryption: string;
   wrapped_dek: string | null;
   key_version: number;
@@ -61,6 +64,8 @@ function toSummary(row: AssetRow): AssetSummary {
     byteSize: Number(row.byte_size),
     width: row.width,
     height: row.height,
+    pageCount: row.page_count ?? null,
+    pdfMetadata: row.pdf_metadata ?? null,
     sha256: row.sha256,
     createdAt: new Date(row.created_at).toISOString(),
     variants: [],
@@ -146,8 +151,8 @@ function toRecord(row: AssetRow): AssetRecord {
 }
 
 const SUMMARY_COLUMNS = `id, document_id, storage_key, mime_type, byte_size,
-  sha256, width, height, encryption, wrapped_dek, key_version, provider,
-  nonce, tag, created_by, created_at`;
+  sha256, width, height, page_count, pdf_metadata, encryption, wrapped_dek,
+  key_version, provider, nonce, tag, created_by, created_at`;
 
 const VARIANT_COLUMNS = `v.asset_id, d.document_id, v.variant, v.storage_key,
   v.mime_type, v.byte_size, v.sha256, v.width, v.height, v.encryption,
@@ -163,10 +168,10 @@ export async function claimAsset(
   const result = await pool.query<AssetRow>(
     `INSERT INTO document_assets
        (id, document_id, storage_key, mime_type, byte_size, sha256, width,
-        height, encryption, wrapped_dek, key_version, provider, nonce, tag,
-        created_by, deleted_at)
+        height, page_count, pdf_metadata, encryption, wrapped_dek, key_version,
+        provider, nonce, tag, created_by, deleted_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-             $15, now())
+             $15, $16, $17, now())
      ON CONFLICT (id) DO NOTHING
      RETURNING ${SUMMARY_COLUMNS}`,
     [
@@ -178,6 +183,8 @@ export async function claimAsset(
       record.sha256,
       record.width,
       record.height,
+      record.pageCount,
+      record.pdfMetadata,
       record.encryption,
       record.wrappedDek,
       record.keyVersion,

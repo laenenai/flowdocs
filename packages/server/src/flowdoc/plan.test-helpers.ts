@@ -93,6 +93,7 @@ export function makeParsedFlowdoc(
     // Content imports deliberately discard these if an internally built parsed
     // value carries them, rather than regenerating their comment/history ids.
     comments: makeComments(),
+    annotations: null,
     history: makeHistory({assetId: PLAN_ASSET_ID, markId: 'c-1'}),
     warnings: [...(options.warnings ?? [])],
   };

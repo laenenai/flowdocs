@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 import type {Hocuspocus} from '@hocuspocus/server';
 import cors from 'cors';
+import type {PoolClient} from 'pg';
 import express, {
   type NextFunction,
   type Request,
@@ -10,6 +11,7 @@ import express, {
 } from 'express';
 import {CanonicalValidationError} from 'flowdoc-canonical';
 
+import type {AccessClaims} from './auth-types.js';
 import {
   AssetNotFoundError,
   AssetTooLargeError,
@@ -18,8 +20,31 @@ import {
   UnsupportedImageError,
   uploadAsset,
 } from './assets.js';
-import {getAsset} from './assets-db.js';
+import {getAsset, listAssets} from './assets-db.js';
 import type {AssetVariantName} from './assets-types.js';
+import {mountCommentEventStream} from './comment-event-stream.js';
+import {
+  MalformedPdfError,
+  PDF_MAX_BYTES,
+  PdfParseBusyError,
+  PdfParseTimeoutError,
+  PdfParseWorkerError,
+  PdfTooManyPagesError,
+} from './assets-types.js';
+import {pdfResponseHeaders} from './pdf-serving.js';
+import {createPdfDocument} from './pdf-documents.js';
+import {
+  readPdfAnnotationCreate,
+  readPdfAnnotationUpdate,
+  type PdfAnnotation,
+} from './pdf-annotations.js';
+import {
+  createPdfAnnotation,
+  deletePdfAnnotation,
+  getPdfAnnotation,
+  listPdfAnnotations,
+  updatePdfAnnotation,
+} from './pdf-annotations-db.js';
 import {
   CanonicalTooLargeError,
   CanonicalUnsupportedNodeError,
@@ -67,6 +92,7 @@ import {
 } from './scope.js';
 import {mountApiDocs} from './docs.js';
 import {env} from './env.js';
+import {pool as runtimePool} from './db-pool.js';
 import {assertDocumentDeleteAllowed} from './tree/delete-policy.js';
 import {
   assertGenericDocumentMoveAllowed,
@@ -77,14 +103,19 @@ import {brandTreeRouteHandler} from './tree/route-coverage.js';
 import {instantiateTree} from './tree/instantiate.js';
 import {mountContentEventStream, mountTreeEventStream} from './tree/event-stream.js';
 import {NO_CONTENT_EVENTS, type ContentEventSource} from './content-events.js';
+import {NO_COMMENT_EVENTS, type CommentEventSource} from './comment-events.js';
 import type {TreeEventHub} from './tree/event-hub.js';
 import {mountTreeRoutes} from './tree/routes.js';
 import {mountTreeReviewRoutes} from './tree/review-routes.js';
 import {mountPrivacyRoutes} from './tree/privacy-routes.js';
 import {sharedRateLimiter, type SharedRateLimiter} from './distributed-rate-limit.js';
 import {boundedDocumentSearch, boundedSearchQuery} from './search.js';
-import {operationalLog} from './observability.js';
-import {assertSafeMetricLabels} from './metrics.js';
+import {operationalError, operationalLog} from './observability.js';
+import {assertSafeMetricLabels, recordPdfCspReport} from './metrics.js';
+import {
+  recordPdfAuditEvent,
+  type PdfAuditAction,
+} from './pdf-audit.js';
 import {
   isPinnedTree,
   isTreeContainer,
@@ -101,6 +132,7 @@ import {
   createTokenBucket,
   requestClientKey,
 } from './rate-limit.js';
+import {securityHeaders} from './security-headers.js';
 import {
   deleteBlock,
   exportDocumentMarkdown,
@@ -288,6 +320,127 @@ function requireVersionId(value: string): number {
   return id;
 }
 
+function requirePdfFeature(): void {
+  if (!env.PDF_FEATURE_ENABLED) {
+    throw new HttpError(503, 'PDF feature is disabled', 'PdfFeatureDisabled');
+  }
+}
+
+function pdfMagic(body: unknown): boolean {
+  return Buffer.isBuffer(body) && body.subarray(0, 5).toString('ascii') === '%PDF-';
+}
+
+type PdfMutationAuditAction = Extract<
+  PdfAuditAction,
+  'upload' | 'annotation.create' | 'annotation.update' | 'annotation.delete'
+>;
+
+async function recordPdfMutationFailure(
+  req: Request,
+  claims: AccessClaims,
+  ids: {documentId: string; assetId?: string; annotationId?: string},
+  operation: PdfMutationAuditAction,
+  error: unknown,
+): Promise<void> {
+  const denied = error instanceof HttpError && error.code === 'PdfFeatureDisabled';
+  await recordPdfAuditEvent({
+    actorId: claims.actor.id,
+    ...ids,
+    action: denied
+      ? 'feature.denied'
+      : operation === 'upload' && error instanceof PdfParseWorkerError
+        ? 'worker.failure'
+        : operation,
+    result: denied ? 'denied' : 'failure',
+    requestId: (req as RequestWithId).requestId,
+  });
+}
+
+type PdfAnnotationAuditAction = Extract<
+  PdfAuditAction,
+  'annotation.create' | 'annotation.update' | 'annotation.delete'
+>;
+
+/** Keep the mutation and its success audit on one client and one commit. */
+async function withPdfAnnotationMutationAudit<Result>(
+  req: Request,
+  claims: AccessClaims,
+  ids: {documentId: string; assetId: string},
+  action: PdfAnnotationAuditAction,
+  mutate: (client: PoolClient) => Promise<{result: Result; annotationId: string}>,
+): Promise<Result> {
+  const client = await runtimePool.connect();
+  try {
+    await client.query('BEGIN');
+    const mutation = await mutate(client);
+    await recordPdfAuditEvent({
+      actorId: claims.actor.id,
+      ...ids,
+      annotationId: mutation.annotationId,
+      action,
+      result: 'success',
+      requestId: (req as RequestWithId).requestId,
+    }, client);
+    await client.query('COMMIT');
+    return mutation.result;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // Preserve the original mutation/audit error while reporting the failed
+      // rollback through the strict, content-free operational boundary.
+      operationalError('PdfAuditFailed');
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const CSP_DIRECTIVES = new Set([
+  'script-src', 'worker-src', 'connect-src', 'img-src', 'style-src',
+  'default-src', 'unknown',
+]);
+
+type CspReportBody = Record<string, unknown>;
+
+function cspReportBodies(payload: unknown): CspReportBody[] | null {
+  if (Array.isArray(payload)) {
+    const bodies: CspReportBody[] = [];
+    for (const entry of payload) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+      const candidate = entry as Record<string, unknown>;
+      if (candidate.type !== 'csp-violation' || typeof candidate.body !== 'object' ||
+        candidate.body === null || Array.isArray(candidate.body)) return null;
+      bodies.push(candidate.body as CspReportBody);
+    }
+    return bodies.length === 0 ? null : bodies;
+  }
+  if (typeof payload !== 'object' || payload === null) return null;
+  const wrapped = (payload as Record<string, unknown>)['csp-report'];
+  if (typeof wrapped !== 'object' || wrapped === null || Array.isArray(wrapped)) return null;
+  return [wrapped as CspReportBody];
+}
+
+function recordSanitizedCspReport(body: CspReportBody): void {
+  const rawDirective = body['effective-directive'] ?? body.effectiveDirective ??
+    body['violated-directive'] ?? body.violatedDirective;
+  const directive = typeof rawDirective === 'string' && CSP_DIRECTIVES.has(rawDirective)
+    ? rawDirective
+    : 'unknown';
+  const disposition = body.disposition === 'report' ? 'report' : 'enforce';
+  recordPdfCspReport({directive, disposition});
+  // Strict operational projection by construction: no blocked/document/source
+  // URI or script sample is accepted by the logger, even reduced to an origin.
+  operationalLog({
+    at: new Date().toISOString(),
+    routeId: '/api/csp-report',
+    statusClass: '2xx',
+    latencyBucket: 'unknown',
+    result: 'success',
+  });
+}
+
 function requireUuid(id: string): string {
   if (!UUID_RE.test(id)) {
     throw new HttpError(400, 'Invalid document id');
@@ -345,6 +498,17 @@ function readTitle(value: unknown, fallback = 'Untitled document'): string {
   return title;
 }
 
+function readPdfDocumentTitle(value: unknown): string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new HttpError(400, 'Only title may be supplied');
+  }
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some((field) => field !== 'title')) {
+    throw new HttpError(400, 'Only title may be supplied');
+  }
+  return readTitle(body.title);
+}
+
 function readMarkdown(value: unknown): string {
   if (typeof value !== 'string') {
     throw new HttpError(400, 'markdown must be a string');
@@ -398,6 +562,20 @@ type ImageAnchorInput = {
   y: number;
 };
 
+type PdfAnchorInput = {
+  assetId: string;
+  annotationId: string;
+  page: number;
+};
+
+type CommentAnchorBody = {
+  assetId?: unknown;
+  x?: unknown;
+  y?: unknown;
+  annotationId?: unknown;
+  page?: unknown;
+} | undefined;
+
 function readCoordinate(value: unknown, field: 'x' | 'y'): number {
   if (
     typeof value !== 'number' ||
@@ -417,11 +595,7 @@ function readCoordinate(value: unknown, field: 'x' | 'y'): number {
  * All three fields must appear together. Returns `undefined` for a legacy
  * text thread.
  */
-function readImageAnchor(body: {
-  assetId?: unknown;
-  x?: unknown;
-  y?: unknown;
-} | undefined): ImageAnchorInput | undefined {
+function readImageAnchor(body: CommentAnchorBody): ImageAnchorInput | undefined {
   const hasAssetId = body?.assetId !== undefined;
   const hasX = body?.x !== undefined;
   const hasY = body?.y !== undefined;
@@ -439,6 +613,50 @@ function readImageAnchor(body: {
     x: readCoordinate(body.x, 'x'),
     y: readCoordinate(body.y, 'y'),
   };
+}
+
+function readPdfAnchor(body: CommentAnchorBody): PdfAnchorInput | undefined {
+  const hasAssetId = body?.assetId !== undefined;
+  const hasAnnotationId = body?.annotationId !== undefined;
+  const hasPage = body?.page !== undefined;
+  if (!hasAnnotationId && !hasPage) {
+    return undefined;
+  }
+  if (!body || !hasAssetId || !hasAnnotationId || !hasPage) {
+    throw new HttpError(400, 'assetId, annotationId, and page must be supplied together');
+  }
+  if (typeof body.assetId !== 'string') {
+    throw new HttpError(400, 'Invalid asset id');
+  }
+  if (
+    typeof body.annotationId !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,64}$/.test(body.annotationId)
+  ) {
+    throw new HttpError(400, 'Invalid annotation id');
+  }
+  if (
+    !Number.isInteger(body.page) ||
+    (body.page as number) < 0 ||
+    (body.page as number) > 2_147_483_647
+  ) {
+    throw new HttpError(400, 'page must be a non-negative integer');
+  }
+  return {
+    assetId: requireAssetId(body.assetId),
+    annotationId: body.annotationId,
+    page: body.page as number,
+  };
+}
+
+function readCommentAnchor(
+  body: CommentAnchorBody,
+): ImageAnchorInput | PdfAnchorInput | undefined {
+  const hasImageFields = body?.x !== undefined || body?.y !== undefined;
+  const hasPdfFields = body?.annotationId !== undefined || body?.page !== undefined;
+  if (hasImageFields && hasPdfFields) {
+    throw new HttpError(400, 'Image and PDF anchor fields are mutually exclusive');
+  }
+  return hasPdfFields ? readPdfAnchor(body) : readImageAnchor(body);
 }
 
 function readCommentId(value: unknown): string {
@@ -469,6 +687,27 @@ function requireCommentId(value: string): string {
     throw new HttpError(400, 'Invalid comment id');
   }
   return value;
+}
+
+function requireAnnotationId(value: string): string {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(value)) {
+    throw new HttpError(400, 'Invalid annotation id');
+  }
+  return value;
+}
+
+function assertPdfAnnotationMutationAllowed(
+  claims: AccessClaims,
+  annotation: PdfAnnotation,
+): void {
+  // The role model calls its general edit capability `write`. Authors can
+  // mutate their own marks with `comment`; others also need document write.
+  if (
+    annotation.authorId !== claims.actor.id &&
+    !hasCapability(claims.role, 'write')
+  ) {
+    throw new HttpError(403, 'Insufficient permissions');
+  }
 }
 
 function readOptionalTemplateId(value: unknown): string | undefined {
@@ -568,6 +807,8 @@ export type ApiOptions = {
   treeHub?: TreeEventHub;
   /** Transient content wake-ups for preview readers; never fires by default. */
   contentEvents?: ContentEventSource;
+  /** Comment change wake-ups for live comment UIs; never fires by default. */
+  commentEvents?: CommentEventSource;
 };
 
 function sharedRouteLimit(
@@ -612,6 +853,46 @@ export function createApi(
   // Duration tracking runs before the body parser too, so parse time is
   // included and parse errors are recorded (as `unmatched` routes).
   app.use(httpRequestMetrics);
+  // Security headers ahead of the body parser and every route, so API
+  // JSON, docs pages, assets, SSE, and error responses all carry the
+  // PDF-safe CSP and hardening headers.
+  app.use(securityHeaders());
+
+  // Browsers send CSP reports without application credentials. Keep this route
+  // ahead of the JSON parser and the authenticated API family, give it its own
+  // 8 KiB cap and client bucket, and accept both CSP report generations. No
+  // report URI, source file, or sample is ever logged or stored.
+  const cspReportRateLimit = createRateLimitMiddleware({
+    bucket: createTokenBucket({capacity: 30, refillPerSecond: 1}),
+  });
+  app.post(
+    '/api/csp-report',
+    cspReportRateLimit,
+    express.raw({
+      type: ['application/csp-report', 'application/reports+json', 'application/json', 'text/plain'],
+      limit: 8 * 1024,
+    }),
+    (req, res) => {
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(415).json({error: 'CSP report body must be JSON or plain-text JSON'});
+        return;
+      }
+      let bodies: CspReportBody[] | null;
+      try {
+        bodies = cspReportBodies(JSON.parse(req.body.toString('utf8')) as unknown);
+      } catch {
+        res.status(400).json({error: 'Malformed CSP report'});
+        return;
+      }
+      if (bodies === null) {
+        res.status(400).json({error: 'Malformed CSP report'});
+        return;
+      }
+      for (const body of bodies) recordSanitizedCspReport(body);
+      res.status(204).end();
+    },
+  );
+
   app.use(express.json({limit: '1mb'}));
 
   // Operational metrics. Intentionally unauthenticated: the endpoint is
@@ -976,6 +1257,20 @@ export function createApi(
     }),
   );
 
+  app.post(
+    '/api/pdf-documents',
+    asyncRoute(async (req, res) => {
+      const scope = await resolveScopeAccess(req);
+      requireScopeCapability(scope, 'write');
+      const title = readPdfDocumentTitle(req.body);
+      res.status(201).json(await createPdfDocument({
+        title,
+        actor: scope.actor,
+        bucket: scope.bucket,
+      }));
+    }),
+  );
+
   // Deprecated flat aliases. They use the caller's scope and never cross a
   // bucket on their own; `?bucket=` is only meaningful for a service admin
   // token.
@@ -1140,17 +1435,75 @@ export function createApi(
     }),
   );
 
+  app.get(
+    '/api/documents/:id/assets',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      await requireDocumentAccess(req, id, 'read');
+      res.json({assets: await listAssets(id)});
+    }),
+  );
+
   app.post(
     '/api/documents/:id/assets',
-    express.raw({type: '*/*', limit: env.ASSET_MAX_BYTES}),
+    // The transport cap accommodates the largest accepted asset: PDFs may be
+    // up to PDF_MAX_BYTES even when images are capped lower through
+    // ASSET_MAX_BYTES. Each pipeline still enforces its own typed limit
+    // after the sniff, so an oversized image or PDF is rejected there.
+    express.raw({
+      type: '*/*',
+      limit: Math.max(env.ASSET_MAX_BYTES, PDF_MAX_BYTES),
+    }),
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const claims = await requireDocumentAccess(req, id, 'write');
-      if (!Buffer.isBuffer(req.body)) {
-        throw new UnsupportedImageError('Image body is required');
+      let uploadedPdfAssetId: string | undefined;
+      try {
+        if (!Buffer.isBuffer(req.body)) {
+          throw new UnsupportedImageError('Image body is required');
+        }
+        // Sniff the magic bytes before uploadAsset can start any parser or
+        // worker. Images and existing PDF downloads bypass the kill switch.
+        if (!env.PDF_FEATURE_ENABLED && pdfMagic(req.body)) {
+          requirePdfFeature();
+        }
+        const asset = await uploadAsset(id, req.body, claims.actor.id);
+        if (asset.mimeType === 'application/pdf') {
+          uploadedPdfAssetId = asset.id;
+          try {
+            await recordPdfAuditEvent({
+              actorId: claims.actor.id,
+              documentId: id,
+              assetId: asset.id,
+              action: 'upload',
+              result: 'success',
+              requestId: (req as RequestWithId).requestId,
+            });
+          } catch (error) {
+            // Storage commits before the audit helper can run. Compensate that
+            // commit so an unaudited upload can never remain publicly readable.
+            try {
+              await deleteAsset(id, asset.id);
+            } catch {
+              operationalError('PdfAuditFailed');
+            }
+            throw error;
+          }
+        }
+        res.status(201).json({asset});
+      } catch (error) {
+        if (
+          pdfMagic(req.body) || error instanceof MalformedPdfError ||
+          error instanceof PdfTooManyPagesError || error instanceof PdfParseBusyError ||
+          error instanceof PdfParseTimeoutError || error instanceof PdfParseWorkerError
+        ) {
+          await recordPdfMutationFailure(req, claims, {
+            documentId: id,
+            ...(uploadedPdfAssetId === undefined ? {} : {assetId: uploadedPdfAssetId}),
+          }, 'upload', error);
+        }
+        throw error;
       }
-      const asset = await uploadAsset(id, req.body, claims.actor.id);
-      res.status(201).json({asset});
     }),
   );
 
@@ -1159,14 +1512,28 @@ export function createApi(
     asyncRoute(async (req, res) => {
       const id = requireUuid(pathParam(req, 'id'));
       const assetId = requireAssetId(pathParam(req, 'assetId'));
-      await requireDocumentAccess(req, id, 'read');
+      const claims = await requireDocumentAccess(req, id, 'read');
       const variant = readAssetVariant(req.query.variant);
       const asset = await readAsset(id, assetId, variant);
       res.setHeader('Content-Type', asset.mimeType);
       res.setHeader('Content-Length', String(asset.bytes.length));
       res.setHeader('ETag', `"${asset.sha256}"`);
-      res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      for (const [name, value] of Object.entries(
+        pdfResponseHeaders(asset.mimeType),
+      )) {
+        res.setHeader(name, value);
+      }
+      if (asset.mimeType === 'application/pdf') {
+        await recordPdfAuditEvent({
+          actorId: claims.actor.id,
+          documentId: id,
+          assetId,
+          // Viewer fetches and user downloads are the same attachment read.
+          action: 'download',
+          result: 'success',
+          requestId: (req as RequestWithId).requestId,
+        });
+      }
       res.status(200).end(asset.bytes);
     }),
   );
@@ -1179,6 +1546,128 @@ export function createApi(
       await requireDocumentAccess(req, id, 'write');
       await deleteAsset(id, assetId);
       res.status(204).end();
+    }),
+  );
+
+  app.get(
+    '/api/documents/:id/assets/:assetId/annotations',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      await requireDocumentAccess(req, id, 'read');
+      const asset = await getAsset(id, assetId);
+      if (asset === null || asset.mimeType !== 'application/pdf') {
+        throw new HttpError(404, 'Asset not found');
+      }
+      res.json({annotations: await listPdfAnnotations(id, assetId)});
+    }),
+  );
+
+  app.post(
+    '/api/documents/:id/assets/:assetId/annotations',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const input = readPdfAnnotationCreate(req.body, asset.pageCount ?? null);
+        const annotation = await withPdfAnnotationMutationAudit(
+          req, claims, {documentId: id, assetId}, 'annotation.create',
+          async (client) => {
+            const created = await createPdfAnnotation(
+              id, assetId, claims.actor.id, input, client,
+            );
+            return {result: created, annotationId: created.id};
+          },
+        );
+        res.status(201).json(annotation);
+      } catch (error) {
+        await recordPdfMutationFailure(req, claims, {documentId: id, assetId}, 'annotation.create', error);
+        throw error;
+      }
+    }),
+  );
+
+  app.patch(
+    '/api/documents/:id/assets/:assetId/annotations/:annotationId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const existing = await getPdfAnnotation(id, assetId, annotationId);
+        if (existing === null) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        assertPdfAnnotationMutationAllowed(claims, existing);
+        const input = readPdfAnnotationUpdate(req.body, existing, asset.pageCount ?? null);
+        const annotation = await withPdfAnnotationMutationAudit(
+          req, claims, {documentId: id, assetId}, 'annotation.update',
+          async (client) => {
+            const updated = await updatePdfAnnotation(
+              id, assetId, annotationId, input, client,
+            );
+            if (updated === null) {
+              throw new HttpError(404, 'PDF annotation not found');
+            }
+            return {result: updated, annotationId};
+          },
+        );
+        res.json(annotation);
+      } catch (error) {
+        await recordPdfMutationFailure(
+          req, claims, {documentId: id, assetId, annotationId}, 'annotation.update', error,
+        );
+        throw error;
+      }
+    }),
+  );
+
+  app.delete(
+    '/api/documents/:id/assets/:assetId/annotations/:annotationId',
+    asyncRoute(async (req, res) => {
+      const id = requireUuid(pathParam(req, 'id'));
+      const assetId = requireAssetId(pathParam(req, 'assetId'));
+      const annotationId = requireAnnotationId(pathParam(req, 'annotationId'));
+      const claims = await requireDocumentAccess(req, id, 'comment');
+      try {
+        requirePdfFeature();
+        const asset = await getAsset(id, assetId);
+        if (asset === null || asset.mimeType !== 'application/pdf') {
+          throw new HttpError(404, 'Asset not found');
+        }
+        const existing = await getPdfAnnotation(id, assetId, annotationId);
+        if (existing === null) {
+          throw new HttpError(404, 'PDF annotation not found');
+        }
+        assertPdfAnnotationMutationAllowed(claims, existing);
+        await withPdfAnnotationMutationAudit(
+          req, claims, {documentId: id, assetId}, 'annotation.delete',
+          async (client) => {
+            if (!(await deletePdfAnnotation(id, assetId, annotationId, client))) {
+              throw new HttpError(404, 'PDF annotation not found');
+            }
+            return {result: undefined, annotationId};
+          },
+        );
+        res.status(204).end();
+      } catch (error) {
+        await recordPdfMutationFailure(
+          req, claims, {documentId: id, assetId, annotationId}, 'annotation.delete', error,
+        );
+        throw error;
+      }
     }),
   );
 
@@ -1436,8 +1925,8 @@ export function createApi(
           );
         }
       }
-      const anchor = readImageAnchor(req.body);
-      // Image threads may omit the quote; text threads still require one.
+      const anchor = readCommentAnchor(req.body);
+      // Image and PDF threads may omit the quote; text threads still require one.
       const quote = anchor
         ? readOptionalCommentText(req.body?.quote, 'quote', 2000)
         : readCommentText(req.body?.quote, 'quote', 2000);
@@ -1447,6 +1936,23 @@ export function createApi(
         const asset = await getAsset(id, anchor.assetId);
         if (!asset) {
           throw new HttpError(404, 'Asset not found');
+        }
+        if ('annotationId' in anchor) {
+          const annotation = await getPdfAnnotation(
+            id,
+            anchor.assetId,
+            anchor.annotationId,
+          );
+          if (annotation === null) {
+            throw new HttpError(404, 'PDF annotation not found');
+          }
+          if (annotation.page !== anchor.page) {
+            throw new HttpError(
+              422,
+              'PDF annotation page does not match the comment anchor',
+              'PdfAnnotationPageMismatch',
+            );
+          }
         }
       }
       const thread = await createCommentThread(id, {
@@ -1623,6 +2129,9 @@ export function createApi(
   mountContentEventStream(app, {
     source: options.contentEvents ?? NO_CONTENT_EVENTS,
   });
+  mountCommentEventStream(app, {
+    source: options.commentEvents ?? NO_COMMENT_EVENTS,
+  });
 
   app.use(
     (
@@ -1649,6 +2158,21 @@ export function createApi(
       }
       if (error instanceof UnsupportedImageError) {
         res.status(415).json({error: 'Unsupported or malformed image'});
+        return;
+      }
+      if (error instanceof PdfParseBusyError) {
+        res.status(503).json({
+          code: 'PdfParseBusy',
+          error: 'PDF parser is busy; retry later',
+        });
+        return;
+      }
+      if (error instanceof MalformedPdfError) {
+        res.status(415).json({error: 'Unsupported or malformed PDF'});
+        return;
+      }
+      if (error instanceof PdfTooManyPagesError) {
+        res.status(422).json({error: 'PDF exceeds the page limit'});
         return;
       }
       if (error instanceof AssetNotFoundError) {

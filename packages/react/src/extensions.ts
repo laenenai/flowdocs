@@ -11,6 +11,7 @@ import {TableExtension} from '@lexical/table';
 import {
   configExtension,
   defineExtension,
+  type AnyLexicalExtension,
   type EditorThemeClasses,
 } from 'lexical';
 import {ImageNode} from './assets/ImageNode';
@@ -142,3 +143,28 @@ export const collaborativeEditorExtension = defineExtension({
   register: registerTypedAutoLink,
   theme: editorTheme,
 });
+
+/**
+ * Builds the root extension the public component hands to Lexical's composer.
+ * Hosts that supply no extensions keep the base extension as-is, so the
+ * zero-configuration editor is identical to today's. Hosts that do get a
+ * composed root whose dependencies are the base bundle followed by their
+ * extensions; Lexical's builder flattens nested dependencies (nodes, theme,
+ * and namespace all merge), so the built-in editor survives intact.
+ *
+ * The composed extension must stay stable across renders — the composer
+ * recreates the editor when the root extension identity changes — so
+ * `CollaborativeEditor` memoizes on the host's `extensions` array and hosts
+ * should keep that array stable too.
+ */
+export function composeEditorExtension(
+  extensions: readonly AnyLexicalExtension[] | undefined,
+): AnyLexicalExtension {
+  if (extensions === undefined || extensions.length === 0) {
+    return collaborativeEditorExtension;
+  }
+  return defineExtension({
+    dependencies: [collaborativeEditorExtension, ...extensions],
+    name: 'flowdoc/composed',
+  });
+}

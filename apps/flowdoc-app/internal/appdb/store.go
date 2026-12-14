@@ -28,6 +28,20 @@ type Command struct {
 	Template        string
 }
 
+type PdfDocument struct {
+	ID        string
+	Title     string
+	CreatedAt time.Time
+}
+
+// PdfDocumentAccess distinguishes a missing PDF row from an existing PDF
+// whose caller has no membership. Role is populated only for a member.
+type PdfDocumentAccess struct {
+	DocumentExists bool
+	Member         bool
+	Role           string
+}
+
 var (
 	ErrNotOwner       = errors.New("caller is not the document owner")
 	ErrNotMember      = errors.New("person is not a document member")
@@ -49,14 +63,24 @@ type Store interface {
 	UpsertPerson(ctx context.Context, person Person) (Person, error)
 }
 
+// PdfDocumentStore owns standalone PDF metadata and its membership boundary.
+// Keeping it narrow lets command/people test fakes remain independent.
+type PdfDocumentStore interface {
+	CreatePdfDocument(ctx context.Context, documentID, title string, creator Person) error
+	ListPdfDocuments(ctx context.Context, personID string) ([]PdfDocument, error)
+	GetPdfDocumentAccess(ctx context.Context, documentID, personID string) (PdfDocumentAccess, error)
+}
+
 type PostgresStore struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
 }
 
-func NewStore(pool *pgxpool.Pool) Store {
+func NewStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool, queries: sqlc.New(pool)}
 }
+
+var _ PdfDocumentStore = (*PostgresStore)(nil)
 
 func (s *PostgresStore) SearchPeople(ctx context.Context, query string, limit int32) ([]Person, error) {
 	rows, err := s.queries.SearchPeople(ctx, sqlc.SearchPeopleParams{Query: query, Limit: limit})
@@ -254,6 +278,66 @@ func (s *PostgresStore) UpsertPerson(ctx context.Context, person Person) (Person
 		return Person{}, fmt.Errorf("upsert person: %w", err)
 	}
 	return Person{ID: row.ID, Label: row.Label, Detail: row.Detail}, nil
+}
+
+// CreatePdfDocument records the creator, document, and sole owner in one
+// transaction. Repeating the same Node create response is idempotent.
+func (s *PostgresStore) CreatePdfDocument(ctx context.Context, documentID, title string, creator Person) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin pdf document creation: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	if _, err := queries.UpsertPerson(ctx, sqlc.UpsertPersonParams{
+		ID: creator.ID, Label: creator.Label, Detail: creator.Detail,
+	}); err != nil {
+		return fmt.Errorf("upsert pdf document creator: %w", err)
+	}
+	if err := queries.InsertPdfDocument(ctx, sqlc.InsertPdfDocumentParams{
+		DocumentID: documentID,
+		Title:      title,
+		CreatedBy:  pgtype.Text{String: creator.ID, Valid: true},
+	}); err != nil {
+		return fmt.Errorf("insert pdf document: %w", err)
+	}
+	if err := queries.InsertPdfDocumentOwner(ctx, sqlc.InsertPdfDocumentOwnerParams{
+		DocumentID: documentID,
+		PersonID:   creator.ID,
+	}); err != nil {
+		return fmt.Errorf("insert pdf document owner: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit pdf document creation: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) ListPdfDocuments(ctx context.Context, personID string) ([]PdfDocument, error) {
+	rows, err := s.queries.ListPdfDocuments(ctx, personID)
+	if err != nil {
+		return nil, fmt.Errorf("list pdf documents: %w", err)
+	}
+	documents := make([]PdfDocument, 0, len(rows))
+	for _, row := range rows {
+		documents = append(documents, PdfDocument{
+			ID: row.DocumentID, Title: row.Title, CreatedAt: row.CreatedAt.Time,
+		})
+	}
+	return documents, nil
+}
+
+func (s *PostgresStore) GetPdfDocumentAccess(ctx context.Context, documentID, personID string) (PdfDocumentAccess, error) {
+	role, err := s.queries.GetPdfDocumentAccess(ctx, sqlc.GetPdfDocumentAccessParams{
+		DocumentID: documentID, PersonID: personID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PdfDocumentAccess{}, nil
+	}
+	if err != nil {
+		return PdfDocumentAccess{}, fmt.Errorf("get pdf document access: %w", err)
+	}
+	return PdfDocumentAccess{DocumentExists: true, Member: role.Valid, Role: role.String}, nil
 }
 
 func lockDocument(ctx context.Context, tx pgx.Tx, documentID string) error {

@@ -1,0 +1,34 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (globalThis.__pdfActiveContentExecuted=1;fetch('https://example.invalid/js-open');throw new Error('PDF JS EXECUTED');) >> /Names << /JavaScript << /Names [(init) << /S /JavaScript /JS (globalThis.__pdfActiveContentExecuted=1;fetch('https://example.invalid/js-open');throw new Error('PDF JS EXECUTED');) >>] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R /Annots [5 0 R]  >>
+endobj
+4 0 obj
+<<  /Length 41 >>
+stream
+q 0.12 0.38 0.72 rg 36 660 240 72 re f Q
+
+endstream
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Btn /T (unsafeWidget) /P 3 0 R /Rect [300 660 360 700] /F 4 /AA << /O << /S /JavaScript /JS (globalThis.__pdfActiveContentExecuted=2;navigator.sendBeacon('https://example.invalid/js-widget','x');) >> >> >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000411 00000 n 
+0000000468 00000 n 
+0000000589 00000 n 
+0000000681 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R  >>
+startxref
+940
+%%EOF

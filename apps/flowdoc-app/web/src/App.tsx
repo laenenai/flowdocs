@@ -12,6 +12,12 @@ const TemplateAuthoringPage = lazy(() =>
   })),
 );
 
+const PdfShowcasePage = lazy(() =>
+  import('./pages/PdfShowcasePage').then((module) => ({
+    default: module.PdfShowcasePage,
+  })),
+);
+
 function Shell() {
   const { loading, user } = useAuth();
 
@@ -28,6 +34,8 @@ function Shell() {
           <Route path="/" element={<TreeGalleryPage />} />
           <Route path="/doc/:id" element={<TreePage />} />
           <Route path="/templates/new" element={<TemplateAuthoringPage />} />
+          <Route path="/pdf" element={<PdfShowcasePage />} />
+          <Route path="/pdf/:id" element={<PdfShowcasePage />} />
         </Routes>
       </Suspense>
     </AppShell>

@@ -1,0 +1,11 @@
+{
+  "name": "@hyzyla/pdfium",
+  "version": "3.0.1",
+  "dist": {
+    "shasum": "8a49cbabf87baf11f3f0a3cd2af57cd25a2dbc1f",
+    "tarball": "https://registry.npmjs.org/@hyzyla/pdfium/-/pdfium-3.0.1.tgz",
+    "integrity": "sha512-/SyNGvZh/XVIKRrKtLpAzowo8nLKWXRz3bQ2yJxoHrYsvhkIuW1q2MlmvMqekMtfy7+eAHp5gOHlp2xwGj9niQ=="
+  },
+  "vendoredFrom": "https://registry.npmjs.org/@hyzyla/pdfium/3.0.1",
+  "vendoredAt": "2026-12-10"
+}

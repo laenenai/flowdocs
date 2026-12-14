@@ -1,8 +1,9 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
 import type {SerializedEditorState} from 'lexical';
 
-import {processImage} from '../assets.js';
+import {processImage, processPdf} from '../assets.js';
 import {env} from '../env.js';
+import {annotationLookup, validateAnnotationsFile} from './annotations.js';
 import {validateCommentsFile} from './comments.js';
 import {stripCommentMarks, validateDocumentState} from './document.js';
 import {FlowdocError} from './errors.js';
@@ -10,12 +11,14 @@ import {validateHistoryFile} from './history.js';
 import type {FlowdocLimits} from './limits.js';
 import {parseManifest} from './manifest.js';
 import type {
+  FlowdocAnnotationsFile,
   FlowdocCommentsFile,
   FlowdocHistoryFile,
   ParsedFlowdoc,
   ParsedFlowdocAsset,
 } from './types.js';
 import {
+  FLOWDOC_ANNOTATIONS_FILE,
   FLOWDOC_COMMENTS_FILE,
   FLOWDOC_DOCUMENT_FILE,
   FLOWDOC_HISTORY_FILE,
@@ -94,6 +97,9 @@ async function parseOpenArchive(
   if (manifest.comments.included) {
     allowed.add(FLOWDOC_COMMENTS_FILE);
   }
+  if (manifest.annotations.included) {
+    allowed.add(FLOWDOC_ANNOTATIONS_FILE);
+  }
   if (manifest.history.included) {
     allowed.add(FLOWDOC_HISTORY_FILE);
   }
@@ -153,6 +159,7 @@ async function parseOpenArchive(
   const readOrder = [
     FLOWDOC_DOCUMENT_FILE,
     ...(manifest.comments.included ? [FLOWDOC_COMMENTS_FILE] : []),
+    ...(manifest.annotations.included ? [FLOWDOC_ANNOTATIONS_FILE] : []),
     ...(manifest.history.included ? [FLOWDOC_HISTORY_FILE] : []),
     ...manifest.assets.map((asset) => asset.path),
   ];
@@ -180,6 +187,12 @@ async function parseOpenArchive(
     ? decodeJson(
         files.get(FLOWDOC_COMMENTS_FILE)!,
         (message) => invalidComments(`${FLOWDOC_COMMENTS_FILE} ${message}`),
+      )
+    : null;
+  const annotationsRaw = manifest.annotations.included
+    ? decodeJson(
+        files.get(FLOWDOC_ANNOTATIONS_FILE)!,
+        (message) => invalidAnnotations(`${FLOWDOC_ANNOTATIONS_FILE} ${message}`),
       )
     : null;
   const historyRaw = manifest.history.included
@@ -211,12 +224,90 @@ async function parseOpenArchive(
     );
   }
 
-  // 8. Comments first: document validation needs their thread ids.
+  // 8. Assets are verified and processed before annotation page bounds are
+  //    checked; PDF parsing supplies the authoritative page count.
+  const assets = new Map<string, ParsedFlowdocAsset>();
+  let totalPixels = 0;
+  for (const entry of manifest.assets) {
+    const assetBytes = files.get(entry.path)!;
+    if (assetBytes.length !== entry.byteSize) {
+      throw assetIntegrity(
+        `asset '${entry.id}' declares byteSize ${entry.byteSize} but its ` +
+          `bytes are ${assetBytes.length}`,
+      );
+    }
+    const digest = sha256Hex(assetBytes);
+    if (!constantTimeEqual(digest, entry.sha256)) {
+      throw assetIntegrity(
+        `asset '${entry.id}' declares sha256 '${entry.sha256}' but its ` +
+          `bytes hash to '${digest}'`,
+      );
+    }
+    let processed: ParsedFlowdocAsset['processed'];
+    if (entry.mimeType === 'application/pdf') {
+      try {
+        processed = await processPdf(assetBytes);
+      } catch {
+        throw assetIntegrity(`PDF asset '${entry.id}' is malformed or unsupported`);
+      }
+    } else {
+      processed = await processImage(assetBytes, {
+        maxBytes: env.ASSET_MAX_BYTES,
+        maxPixels: env.ASSET_MAX_PIXELS,
+      });
+      if (processed.mimeType !== entry.mimeType) {
+        throw assetIntegrity(
+          `asset '${entry.id}' declares mimeType '${entry.mimeType}' but ` +
+            `its bytes are '${processed.mimeType}'`,
+        );
+      }
+      totalPixels += processed.width * processed.height;
+      if (totalPixels > limits.maxTotalPixels) {
+        throw payloadTooLarge(
+          `Processed assets cover ${totalPixels} pixels, exceeding the ` +
+            `budget of ${limits.maxTotalPixels}`,
+        );
+      }
+    }
+    assets.set(entry.id, {entry, bytes: assetBytes, processed});
+  }
+
+  // 9. Annotations precede comments so PDF anchors cannot point outside
+  //    annotations.json or disagree with an annotation's asset/page.
+  const annotationAssets = new Map(
+    manifest.assets.map((entry) => {
+      const processed = assets.get(entry.id)!.processed;
+      return [
+        entry.id,
+        {
+          mimeType: entry.mimeType,
+          pageCount: 'mimeType' in processed ? null : processed.pageCount,
+        },
+      ];
+    }),
+  );
+  let annotations: FlowdocAnnotationsFile | null = null;
+  if (annotationsRaw !== null) {
+    annotations = validateAnnotationsFile(annotationsRaw, {
+      assets: annotationAssets,
+      limits,
+    });
+    if (manifest.annotations.count !== annotations.annotations.length) {
+      throw invalidManifest(
+        `annotations.count is ${manifest.annotations.count}, but annotations.json ` +
+          `contains ${annotations.annotations.length} annotations`,
+      );
+    }
+  }
   const assetIds = new Set(manifest.assets.map((asset) => asset.id));
   let comments: FlowdocCommentsFile | null = null;
   const threadIds = new Set<string>();
   if (commentsRaw !== null) {
-    comments = validateCommentsFile(commentsRaw, {assetIds, limits});
+    comments = validateCommentsFile(commentsRaw, {
+      assetIds,
+      annotations: annotationLookup(annotations),
+      limits,
+    });
     for (const thread of comments.threads) {
       threadIds.add(thread.id);
     }
@@ -249,50 +340,12 @@ async function parseOpenArchive(
     history = validateHistoryFile(historyRaw, {limits, onWarning: appendWarning});
   }
 
-  // 11. Assets: processed only after every structural and checksum check
-  //     has passed, and never trusted from the manifest alone.
-  const assets = new Map<string, ParsedFlowdocAsset>();
-  let totalPixels = 0;
-  for (const entry of manifest.assets) {
-    const assetBytes = files.get(entry.path)!;
-    if (assetBytes.length !== entry.byteSize) {
-      throw assetIntegrity(
-        `asset '${entry.id}' declares byteSize ${entry.byteSize} but its ` +
-          `bytes are ${assetBytes.length}`,
-      );
-    }
-    const digest = sha256Hex(assetBytes);
-    if (!constantTimeEqual(digest, entry.sha256)) {
-      throw assetIntegrity(
-        `asset '${entry.id}' declares sha256 '${entry.sha256}' but its ` +
-          `bytes hash to '${digest}'`,
-      );
-    }
-    const processed = await processImage(assetBytes, {
-      maxBytes: env.ASSET_MAX_BYTES,
-      maxPixels: env.ASSET_MAX_PIXELS,
-    });
-    if (processed.mimeType !== entry.mimeType) {
-      throw assetIntegrity(
-        `asset '${entry.id}' declares mimeType '${entry.mimeType}' but ` +
-          `its bytes are '${processed.mimeType}'`,
-      );
-    }
-    totalPixels += processed.width * processed.height;
-    if (totalPixels > limits.maxTotalPixels) {
-      throw payloadTooLarge(
-        `Processed assets cover ${totalPixels} pixels, exceeding the ` +
-          `budget of ${limits.maxTotalPixels}`,
-      );
-    }
-    assets.set(entry.id, {entry, bytes: assetBytes, processed});
-  }
-
   return {
     manifest,
     document: documentResult.document,
     assets,
     comments,
+    annotations,
     history,
     warnings,
   };
@@ -307,7 +360,7 @@ function jsonByteCap(path: string, limits: FlowdocLimits): number | undefined {
   if (path === FLOWDOC_DOCUMENT_FILE) {
     return limits.maxDocumentBytes;
   }
-  if (path === FLOWDOC_COMMENTS_FILE) {
+  if (path === FLOWDOC_COMMENTS_FILE || path === FLOWDOC_ANNOTATIONS_FILE) {
     return limits.maxCommentsBytes;
   }
   if (path === FLOWDOC_HISTORY_FILE) {
@@ -395,6 +448,10 @@ function invalidDocument(message: string): FlowdocError {
 
 function invalidComments(message: string): FlowdocError {
   return new FlowdocError(422, 'InvalidComments', `Invalid comments file: ${message}`);
+}
+
+function invalidAnnotations(message: string): FlowdocError {
+  return new FlowdocError(422, 'InvalidAnnotations', `Invalid annotations file: ${message}`);
 }
 
 function invalidHistory(message: string): FlowdocError {

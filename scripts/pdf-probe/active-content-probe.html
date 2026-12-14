@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF active-content browser probe</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
+  .ok { color: #0a7d28; }
+  .fail { color: #b00020; }
+  pre { white-space: pre-wrap; background: #f5f5f5; padding: 1rem; }
+</style>
+</head>
+<body>
+<h1>PDF active-content browser probe</h1>
+<p id="status">running the real PDFium worker&hellip;</p>
+<pre id="report"></pre>
+<script>
+  'use strict';
+  window.__pdfActiveProbeResult = undefined;
+  const status = document.getElementById('status');
+  const report = document.getElementById('report');
+  const worker = new Worker(`active-content-probe.mjs${location.search}`, {type: 'module'});
+
+  function finish(result) {
+    if (window.__pdfActiveProbeResult !== undefined) return;
+    window.__pdfActiveProbeResult = result;
+    status.textContent = result.ok ? `stable outcome: ${result.outcome}` : `probe failed: ${result.error}`;
+    status.className = result.ok ? 'ok' : 'fail';
+    report.textContent = JSON.stringify(result, null, 2);
+    worker.terminate();
+  }
+
+  worker.onmessage = (event) => finish(event.data);
+  worker.onerror = (event) => finish({
+    ok: false,
+    error: {name: 'WorkerError', message: `${event.message} (${event.filename}:${event.lineno})`},
+  });
+  worker.onmessageerror = (event) => finish({
+    ok: false,
+    error: {name: 'WorkerMessageError', message: `unserializable result: ${JSON.stringify(event.data)}`},
+  });
+</script>
+</body>
+</html>

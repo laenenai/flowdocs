@@ -1,3 +1,5 @@
+import type {PdfAssetMetadata} from 'flowdoc-pdf/core';
+
 /** Responsive renditions served by the host asset API. */
 export type AssetVariantName = 'thumb' | 'medium' | 'full';
 
@@ -12,7 +14,7 @@ export type AssetVariantSummary = {
 };
 
 /**
- * Metadata returned by the host asset API after an image upload. The document
+ * Metadata returned by the host asset API after an upload. The document
  * itself only stores `assetId`, `alt`, `width`, and `height`; everything here
  * is descriptive and may be trusted for layout hints.
  */
@@ -30,6 +32,14 @@ export type AssetSummary = {
    * omitted for formats that stay full-only (for example GIF and AVIF).
    */
   variants?: AssetVariantSummary[];
+  /** Upload-time page count for paged assets such as PDFs. */
+  pageCount?: number;
+  /**
+   * Upload-time PDF page geometry hints (MediaBox, CropBox, rotation,
+   * userUnit); absent for non-PDF assets. An open document handle remains
+   * the source of truth.
+   */
+  pdfMetadata?: PdfAssetMetadata;
 };
 
 /**
@@ -51,4 +61,23 @@ export type AssetsConfig = {
   ) => Promise<Blob>;
   /** Maximum accepted upload size in bytes. Defaults to 10 MiB. */
   maxBytes?: number;
+  /**
+   * Optional PDF-specific hooks; `AssetsConfig` stays the single asset
+   * gateway for PDF blocks and viewers. `metadata` returns upload-time page
+   * geometry hints, `loadBytes` delivers decrypted document bytes to the
+   * viewer, and `loadThumbnail` delivers the stored page-1 thumbnail image.
+   * Every hook is optional so image-only hosts need none of them, and the
+   * bytes always stay host-side.
+   */
+  pdf?: {
+    metadata?: (
+      assetId: string,
+      signal?: AbortSignal,
+    ) => Promise<PdfAssetMetadata>;
+    loadBytes?: (
+      assetId: string,
+      signal?: AbortSignal,
+    ) => Promise<ArrayBuffer | Blob>;
+    loadThumbnail?: (assetId: string, signal?: AbortSignal) => Promise<Blob>;
+  };
 };

@@ -320,6 +320,84 @@ func TestStoreUpsertPerson(t *testing.T) {
 	})
 }
 
+func TestStorePdfDocumentLifecycle(t *testing.T) {
+	store, pool := newTestStore(t)
+	pdfStore, ok := store.(PdfDocumentStore)
+	if !ok {
+		t.Fatal("store does not implement PdfDocumentStore")
+	}
+	ctx := context.Background()
+	creator := Person{ID: "owner@flowdoc.local", Label: "Owner"}
+	if err := pdfStore.CreatePdfDocument(ctx, testDocumentID, "First title", creator); err != nil {
+		t.Fatal(err)
+	}
+	if err := pdfStore.CreatePdfDocument(ctx, testDocumentID, "Duplicate title", creator); err != nil {
+		t.Fatalf("duplicate create: %v", err)
+	}
+
+	access, err := pdfStore.GetPdfDocumentAccess(ctx, testDocumentID, creator.ID)
+	if err != nil || !access.DocumentExists || !access.Member || access.Role != "owner" {
+		t.Fatalf("GetPdfDocumentAccess() = %+v, %v; want existing owner membership, nil", access, err)
+	}
+	var memberCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM document_members WHERE document_id = $1", testDocumentID).Scan(&memberCount); err != nil {
+		t.Fatal(err)
+	}
+	if memberCount != 1 {
+		t.Errorf("owner membership count = %d, want 1 after duplicate create", memberCount)
+	}
+
+	secondDocumentID := "3f6b27dd-9db4-4a39-a60a-e2d4d1d2f253"
+	if err := pdfStore.CreatePdfDocument(ctx, secondDocumentID, "Newest", creator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE pdf_documents SET created_at = $1 WHERE document_id = $2", "2026-12-09T10:00:00Z", testDocumentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE pdf_documents SET created_at = $1 WHERE document_id = $2", "2026-12-09T11:00:00Z", secondDocumentID); err != nil {
+		t.Fatal(err)
+	}
+	documents, err := pdfStore.ListPdfDocuments(ctx, creator.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(documents) != 2 || documents[0].ID != secondDocumentID || documents[0].Title != "Newest" || documents[1].ID != testDocumentID || documents[1].Title != "First title" {
+		t.Errorf("ListPdfDocuments() = %#v, want newest first and the original title after duplicate create", documents)
+	}
+	documents, err = pdfStore.ListPdfDocuments(ctx, "outsider@flowdoc.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(documents) != 0 {
+		t.Errorf("outsider documents = %#v, want none", documents)
+	}
+	access, err = pdfStore.GetPdfDocumentAccess(ctx, secondDocumentID, "outsider@flowdoc.local")
+	if err != nil || !access.DocumentExists || access.Member || access.Role != "" {
+		t.Errorf("outsider access = %+v, %v; want existing document without membership", access, err)
+	}
+	access, err = pdfStore.GetPdfDocumentAccess(ctx, "3f6b27dd-9db4-4a39-a60a-e2d4d1d2f254", creator.ID)
+	if err != nil || access.DocumentExists || access.Member || access.Role != "" {
+		t.Errorf("unknown document access = %+v, %v; want a local miss without error", access, err)
+	}
+}
+
+func TestStoreCreatePdfDocumentRollsBackPersonAndDocumentOnFailure(t *testing.T) {
+	store, _ := newTestStore(t)
+	pdfStore := store.(PdfDocumentStore)
+	creator := Person{ID: "invalid@flowdoc.local", Label: ""}
+	err := pdfStore.CreatePdfDocument(context.Background(), testDocumentID, "Title", creator)
+	if err == nil {
+		t.Fatal("CreatePdfDocument() error = nil, want invalid person failure")
+	}
+	documents, listErr := pdfStore.ListPdfDocuments(context.Background(), creator.ID)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(documents) != 0 {
+		t.Errorf("documents after rollback = %#v, want none", documents)
+	}
+}
+
 func newTestStore(t *testing.T) (Store, *pgxpool.Pool) {
 	t.Helper()
 	databaseURL := os.Getenv("APP_TEST_DATABASE_URL")
@@ -335,7 +413,7 @@ func newTestStore(t *testing.T) (Store, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, "TRUNCATE document_members, commands, people"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE pdf_documents, document_members, commands, people"); err != nil {
 		t.Fatal(err)
 	}
 	return NewStore(pool), pool

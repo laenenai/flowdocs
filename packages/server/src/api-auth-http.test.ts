@@ -26,9 +26,16 @@ const mocks = vi.hoisted(() => {
       quote: input.quote,
       body: input.body,
       author: input.author,
-      anchor: input.assetId
-        ? {kind: 'image', assetId: input.assetId, x: input.x, y: input.y}
-        : {kind: 'text'},
+      anchor: input.annotationId !== undefined || input.page !== undefined
+        ? {
+          kind: 'pdf',
+          assetId: input.assetId,
+          annotationId: input.annotationId,
+          page: input.page,
+        }
+        : input.assetId
+          ? {kind: 'image', assetId: input.assetId, x: input.x, y: input.y}
+          : {kind: 'text'},
       createdAt: '2026-01-01T00:00:00.000Z',
       replies: [],
       resolved: false,
@@ -56,6 +63,24 @@ const mocks = vi.hoisted(() => {
         : {bucket: 'other', id, key: 'secret/other'},
     ),
     getDocumentState: vi.fn(async () => null),
+    getPdfAnnotation: vi.fn(async (documentId: string, assetId: string, annotationId: string) =>
+      documentId === '11111111-1111-4111-8111-111111111111' &&
+      assetId === '33333333-3333-4333-8333-333333333333' &&
+      annotationId === 'annotation-1'
+        ? {
+          id: annotationId,
+          assetId,
+          page: 3,
+          kind: 'highlight' as const,
+          geometry: {quads: [{x: 1, y: 2, w: 3, h: 4}]},
+          quote: '',
+          style: {},
+          authorId: 'user_123',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }
+        : null,
+    ),
     getTranslation: vi.fn(async () => null),
     getVersion: vi.fn(async () => null),
     importDocumentMarkdown: vi.fn(async () => undefined),
@@ -176,6 +201,14 @@ vi.mock('./assets-db.js', () => ({
   getAsset: mocks.getAsset,
 }));
 
+vi.mock('./pdf-annotations-db.js', () => ({
+  createPdfAnnotation: vi.fn(),
+  deletePdfAnnotation: vi.fn(),
+  getPdfAnnotation: mocks.getPdfAnnotation,
+  listPdfAnnotations: vi.fn(async () => []),
+  updatePdfAnnotation: vi.fn(),
+}));
+
 vi.mock('./db.js', () => ({
   createDocumentFromTemplate: vi.fn(),
   createDocumentRecord: mocks.createDocumentRecord,
@@ -253,6 +286,7 @@ let baseUrl: string;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
+  process.env.PDF_FEATURE_ENABLED = 'true';
   delete process.env.AUTH_DISABLE_COLLECTION_ROUTES;
 
   vi.resetModules();
@@ -271,6 +305,8 @@ beforeAll(async () => {
   const app = api.createApi(
     {} as never,
     {} as never,
+    // Route authorization is under test, not the separately covered 30/min budget.
+    {rateLimiter: {take: async () => true}},
   );
   httpServer = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
@@ -519,6 +555,138 @@ describe('real HTTP auth boundaries', () => {
         y: 0.75,
       }),
     );
+  });
+
+  it('creates a PDF-anchored thread and passes its anchor to persistence', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.createCommentThread.mockResolvedValueOnce({
+      id: 'pdf-thread',
+      documentId: DOCUMENT_ID,
+      quote: '',
+      body: 'PDF comment',
+      author: {id: 'user_123', name: 'Ada Lovelace', color: '#2563eb'},
+      anchor: {
+        kind: 'pdf',
+        assetId: ASSET_ID,
+        annotationId: 'annotation-1',
+        page: 3,
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      replies: [],
+      resolved: false,
+    });
+
+    const response = await postComment('commenter', {
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      body: 'PDF comment',
+      id: 'pdf-thread',
+    });
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).thread.anchor).toEqual({
+      kind: 'pdf',
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+    });
+    expect(mocks.createCommentThread).toHaveBeenCalledWith(
+      DOCUMENT_ID,
+      expect.objectContaining({
+        assetId: ASSET_ID,
+        annotationId: 'annotation-1',
+        page: 3,
+        quote: '',
+      }),
+    );
+  });
+
+  it.each([
+    [
+      'annotation without page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1'},
+      'assetId, annotationId, and page must be supplied together',
+    ],
+    [
+      'PDF fields without asset',
+      {annotationId: 'annotation-1', page: 3},
+      'assetId, annotationId, and page must be supplied together',
+    ],
+    [
+      'negative page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: -1},
+      'page must be a non-negative integer',
+    ],
+    [
+      'fractional page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 1.5},
+      'page must be a non-negative integer',
+    ],
+    [
+      'page above Postgres int4',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 2_147_483_648},
+      'page must be a non-negative integer',
+    ],
+    [
+      'very large integer page',
+      {assetId: ASSET_ID, annotationId: 'annotation-1', page: 1e100},
+      'page must be a non-negative integer',
+    ],
+    [
+      'non-string annotation id',
+      {assetId: ASSET_ID, annotationId: 123, page: 3},
+      'Invalid annotation id',
+    ],
+  ] as const)('rejects an invalid PDF anchor: %s', async (_name, anchor, message) => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      body: 'bad PDF anchor',
+      id: 'bad-pdf-anchor',
+      ...anchor,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({error: message});
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it.each([{x: 0.5}, {y: 0.5}])('rejects image coordinates mixed with a PDF anchor: %j', async (coordinates) => {
+    mocks.createCommentThread.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      ...coordinates,
+      body: 'mixed anchors',
+      id: 'mixed-anchor',
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Image and PDF anchor fields are mutually exclusive',
+    });
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
+  });
+
+  it('rejects a PDF anchor whose asset belongs to another document', async () => {
+    mocks.createCommentThread.mockClear();
+    mocks.getAsset.mockClear();
+
+    const response = await postComment('commenter', {
+      assetId: OTHER_ASSET_ID,
+      annotationId: 'annotation-1',
+      page: 3,
+      body: 'cross-document PDF',
+      id: 'cross-doc-pdf',
+    });
+
+    expect(response.status).toBe(404);
+    expect(mocks.getAsset).toHaveBeenCalledWith(DOCUMENT_ID, OTHER_ASSET_ID);
+    expect(mocks.createCommentThread).not.toHaveBeenCalled();
   });
 
   it('returns image anchors when listing threads', async () => {
@@ -772,6 +940,41 @@ describe('real HTTP auth boundaries', () => {
     );
   });
 
+  it('serves PDF assets as uncached attachments with nosniff', async () => {
+    const assetId = '33333333-3333-4333-8333-333333333333';
+    mocks.readAsset.mockResolvedValueOnce({
+      asset: {
+        byteSize: 4,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        documentId: DOCUMENT_ID,
+        height: 1,
+        id: assetId,
+        mimeType: 'application/pdf',
+        sha256: 'b'.repeat(64),
+        variants: [],
+        width: 1,
+      },
+      byteSize: 4,
+      bytes: Buffer.from('%PDF'),
+      mimeType: 'application/pdf',
+      sha256: 'b'.repeat(64),
+    });
+
+    const response = await request(
+      `/api/documents/${DOCUMENT_ID}/assets/${assetId}`,
+      {headers: bearer(await token('viewer'))},
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toBe('attachment');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(
+      Buffer.from('%PDF'),
+    );
+  });
+
   it('serves the requested asset variant and defaults to full', async () => {
     const assetId = '33333333-3333-4333-8333-333333333333';
     mocks.readAsset.mockClear();
@@ -915,6 +1118,25 @@ describe('real HTTP auth boundaries', () => {
       },
     );
     expect(oversized.status).toBe(413);
+  });
+
+  it('maps a saturated PDF parser to 503 PdfParseBusy', async () => {
+    const {PdfParseBusyError} = await import('./assets-types.js');
+    mocks.uploadAsset.mockRejectedValueOnce(new PdfParseBusyError());
+    const response = await request(`/api/documents/${DOCUMENT_ID}/assets`, {
+      body: Buffer.from('%PDF-1.7\n'),
+      headers: {
+        ...bearer(await token('editor')),
+        'content-type': 'application/pdf',
+      },
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      code: 'PdfParseBusy',
+      error: 'PDF parser is busy; retry later',
+    });
   });
 
   it('requires owner capability for rename', async () => {

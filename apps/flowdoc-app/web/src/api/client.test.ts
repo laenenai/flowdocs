@@ -135,8 +135,21 @@ describe('app config', () => {
     await expect(getAppConfig()).resolves.toEqual({
       collabUrl: 'wss://collab.example.test/yjs',
       bucket: 'acme',
+      pdfEnabled: false,
     });
     expect(fetchMock.mock.calls[0][0]).toBe('/bff/config');
+  });
+
+  it('getAppConfig parses the PDF opt-in and treats a missing field as false', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ collabUrl: 'ws://collab', bucket: 'acme', pdfEnabled: true }),
+    );
+    await expect(getAppConfig()).resolves.toMatchObject({ pdfEnabled: true });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ collabUrl: 'ws://collab', bucket: 'acme' }),
+    );
+    await expect(getAppConfig()).resolves.toMatchObject({ pdfEnabled: false });
   });
 });
 

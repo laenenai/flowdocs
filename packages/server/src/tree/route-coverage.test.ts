@@ -21,6 +21,12 @@ describe('versioned tree authorizer coverage', () => {
     expect(TREE_ROUTE_COVERAGE).toContainEqual(expect.objectContaining({
       method: 'POST', path: '/api/documents/:id/move', capability: 'tree-control',
     }));
+    expect(TREE_ROUTE_COVERAGE).toContainEqual({
+      method: 'GET',
+      path: '/api/documents/:id/comments/events',
+      documentIdFrom: 'id',
+      capability: 'read',
+    });
     for (const [method, path] of [
       ['POST', '/api/documents/:id/tree/nodes'],
       ['PATCH', '/api/documents/:id/tree/nodes/:nodeId'],

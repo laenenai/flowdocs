@@ -1,0 +1,6 @@
+# npm pack must ship the fetched PDFium engine (pdfium.wasm and its
+# pdfium.mjs loader) with the package. The sibling .gitignore keeps those
+# SHA-256-verified binaries out of git (scripts/pdfium/fetch-pdfium.mjs
+# re-fetches and verifies them); this .npmignore overrides that .gitignore
+# for packaging only, because npm drops .gitignore rules in any directory
+# that also contains an .npmignore. This file lists nothing to ignore.

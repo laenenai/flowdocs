@@ -527,7 +527,135 @@ document if the provider or encryption fails. Rerunning is safe after a partial
 run. There is no automatic rollback to plaintext; restore the backup if a
 rollback is required before the first encrypted writes.
 
-## 8. Implementation order
+## 8. PDF and WASM rendering
+
+PDFs are untrusted input: they can carry JavaScript, launch actions, URI
+actions, embedded files, XFA, hostile fonts, decompression bombs, and malformed
+object graphs. The PDF block therefore parses and renders in a dedicated
+PDFium-WASM worker with no DOM, no network, no storage use, and a hard memory
+ceiling. The viewer is not a permission boundary; asset reads, annotations, and
+comments are authorized by the existing document capabilities.
+
+The review authority is
+[PDF/WASM threat model and data classification](security/PDF_WASM_THREAT_MODEL.md).
+It defines the assets, trust boundaries, threat catalogue (`TH-01`–`TH-15`), the
+numeric limits, the active-content allow/deny policy, the data classes and
+retention rules, the identifier-only audit contract, and the verification
+matrix. A change that weakens it needs security review.
+
+**Status legend:** this is a target-state checklist, not a claim that every
+control is shipped. Plan 1d (headers, serving, CI, supply chain) and the M0
+PDFium-WASM spike are shipped at this revision, so their paths are unmarked;
+open items are named in the table and in `reports/pdf-release-gate.md`. Unmarked paths exist at this revision.
+
+PDF parsing is **off** by default. The runtime flags exist and default to false:
+`PDF_FEATURE_ENABLED` in the Node API and `BFF_PDF_ENABLED` in the Go BFF, with
+`pdfEnabled` surfaced to the SPA in the existing `GET /bff/config`. The SPA
+refetches that config on mount, window focus, and when the document becomes
+visible. While false, the block renders its file-icon fallback, PDF uploads are
+rejected with a typed `503`, open viewers close, and the in-memory thumbnail
+object URLs are revoked. Existing PDF bytes remain downloadable.
+
+### PDF audit and observability
+
+Migration `0014_pdf_audit_events.sql` appends identifier-only rows to
+`pdf_audit_events`: `actor_id`, nullable `document_id`/`asset_id`/`annotation_id`,
+`action`, `result`, and `request_id`, plus the row id and timestamp. **PDF bytes,
+annotation quotes or geometry, comment bodies, document/blocked/source URIs, and
+script samples are never audit columns, log fields, or metric labels.** Upload
+and annotation mutations await their audit insert and propagate a database
+failure. Annotation mutation and its success audit commit in one transaction;
+if that audit fails, the mutation rolls back. Upload storage compensates with
+`deleteAsset` if its success audit fails, so an unaudited PDF never remains
+publicly readable. Download audit is best-effort so an audit outage cannot make a
+readable PDF unavailable; those failures emit a sanitized `PdfAuditFailed`
+event and increment `flowdoc_pdf_audit_failures_total`. Every browser read of
+PDF bytes—including a viewer fetch and a user download—is a `download` event;
+there is no separate `view` operation.
+
+| Action | Results emitted by the routes |
+| --- | --- |
+| `upload` | `success`, `failure` |
+| `download` | `success` for every PDF asset read, whether by the viewer or a user download |
+| `annotation.create` / `annotation.update` / `annotation.delete` | `success`, `failure` |
+| `worker.failure` | `failure` for the upload-time server parse worker |
+| `feature.denied` | `denied` when `PDF_FEATURE_ENABLED=false` caused the rejection |
+
+All families use the existing metrics registry; labels are fixed enums, never
+actor, document, asset, request, URI, or error values.
+
+| Counter | Labels |
+| --- | --- |
+| `flowdoc_pdf_parse_failures_total` | `reason=malformed, too_many_pages, timeout, worker, busy` |
+| `flowdoc_pdf_worker_crashes_total` | `kind=error, exit, messageerror, fatal` |
+| `flowdoc_pdf_oom_total` | none beyond the registry-wide instance label |
+| `flowdoc_pdf_csp_reports_total` | `directive=script-src, worker-src, connect-src, img-src, style-src, default-src, unknown`; `disposition=enforce, report` |
+| `flowdoc_pdf_audit_failures_total` | none beyond the registry-wide instance label |
+
+The browser's PDF.js/PDFium render worker is a separate trust boundary: its
+failures surface to the viewer as client-side typed errors and **do not** create
+server parse-worker rows or counters. Only fatal/error/exit/OOM failures in the
+Node upload-time `worker_threads` parser are audited and counted server-side.
+
+Both CSP baselines append `report-uri /api/csp-report`; this changes only the
+reporting directive and grants no new script, worker, image, style, frame, or
+connection source. `POST /api/csp-report` is deliberately unauthenticated. The
+Go BFF's exact-path handler wins over `/api/`, caps bodies at 8 KiB, limits each
+observed client IP, constructs a fresh upstream request with no browser
+`Authorization`, `Cookie`, `Forwarded`, or other client headers and no BFF token,
+then returns 204 regardless of upstream outcome. Non-POST methods are rejected;
+oversize and limited requests receive 413 and 429. The Node endpoint accepts
+CSP Level 2 and Level 3 JSON under `application/csp-report`,
+`application/reports+json`, `application/json`, or `text/plain`, applies its own
+8 KiB cap and client limit, and reduces report-controlled values to the bounded
+labels above. It never records blocked/document/source URIs or script samples,
+even reduced to origins. These diagnostics are not a production-readiness
+claim.
+
+### PDF release gate
+
+A PDF release is blocked until every item has passing evidence in the release
+PR. The required `security` and `pdfium-wasm` jobs must both be green; a red job
+blocks the feature.
+
+**Decision at 2026-12-10 (`3ab06f3`, revised): NO-GO for production
+enablement.** Items 1, 2, 4, 6, 7, and 8 are shipped with passing evidence.
+Item 4 (active content) is closed by the Chromium/WebKit probe including
+XFA-only and committed side-effect observer controls. R1 is closed with
+4 B/pixel image-bitmap charging and a real image memory probe. R2's
+preflight-only scope and R6's prebuilt-engine exception were accepted by
+Pascal (CISO) for commit `3ab06f3`. R5 (physical iPad) is deferred with
+product-owner sign-off for the desktop-first release; it is not a pass and no
+iPad support is claimed. Only R4 (manual visual corpus pass) remains open.
+Blockers R1–R6, their compensating controls, and the GO conditions are in
+`reports/pdf-release-gate.md`. The flags stay false by default, so this is a
+configuration decision, not a merge blocker.
+
+| # | Gate item | Requirement |
+| --- | --- | --- |
+| 1 | **Headers** | `packages/server/src/security-headers.ts` sets `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src <api/SSE/Hocuspocus origins>; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, plus `nosniff`, `Referrer-Policy`, `Permissions-Policy`, and HSTS at ingress. `apps/flowdoc-app/internal/httpserver/security_headers.go` covers the SPA, `/api` proxy, and `/bff` without duplicating conflicting API headers (plan ruling R1). COOP/COEP stay off unless the renderer proves threads are needed and Safari is validated (R2). |
+| 2 | **Worker isolation** | One dedicated PDF worker per open viewer; no DOM, cookies, storage credentials, or network. The worker is served from a same-origin URL (not a blob, which would inherit the document's `connect-src`) and its response carries `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'`. Engine bytes are fetched by the main thread (or inlined), hash-checked, and transferred, so `connect-src 'none'` does not block the engine and the worker never fetches. `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, IndexedDB, and CacheStorage are never used. The worker is terminated on close, panic, OOM, or a missed deadline and never reused across documents. |
+| 3 | **Caps** | The 15 MiB file cap, 500 pages, page dimension/area, decoded-stream, object-count/depth, CPU/wall-clock, and 400 MB worker-memory limits in the threat model §4 are enforced. A breach is a typed error plus a fresh worker, never a crash or a hung tab. |
+| 4 | **Active content** | Embedded JavaScript, Launch/URI/SubmitForm actions, embedded files/attachments, XFA, external streams, multimedia, and remote fonts are disabled or inert. PDFium is built or selected with `PDF_ENABLE_V8=OFF` and `PDF_ENABLE_XFA=OFF`; a prebuilt package's configuration is recorded and verified, not assumed. AcroForm and signatures render statically; encrypted PDFs are rejected in v1. Malicious fixtures assert nothing executes, navigates, or fetches. |
+| 5 | **Supply chain** | PDFium is pinned by revision and SHA-256 (`scripts/pdfium/fetch-pdfium.mjs`), the build is reproducible, `cargo audit` and `cargo deny check` pass, `npm run security:check` passes, `npm run security:sbom` writes `reports/sbom.cdx.json`, the license allowlist includes the engine license and any bundled font license, and `THIRD_PARTY_NOTICES.md` ships the notices. |
+| 6 | **Audit and observability** | Upload, download, annotation create/update/delete, worker failure, and kill-switch denial record actor, document, asset/annotation, result, and request id — identifiers only, never content — with 365-day retention. A PDF byte read is audited as `download`; there is no separate `view` action. Metrics count parse failures, worker crashes, OOM, and CSP violations with bounded labels. |
+| 7 | **Kill switch** | The `PDF_FEATURE_ENABLED` (Node) and `BFF_PDF_ENABLED` (Go) flags exist and default to false; the latter surfaces as `pdfEnabled` in `GET /bff/config`. A runtime false rejects new PDF uploads before parser work with `503 PdfFeatureDisabled`, rejects annotation mutations while leaving reads available, closes an open viewer on config refetch, renders PDF blocks as file icons, and clears in-memory thumbnails without a frontend deploy. Existing PDF downloads remain available as `attachment` + `no-store`, so bytes stay recoverable. Enabling PDF in production still requires every other gate and release sign-off. |
+| 8 | **Server parse isolation** | Server-side PDF metadata parsing (`pdf-lib`) runs in a bounded `worker_threads` worker, off the request event loop. `PDF_PARSE_HARD_DEADLINE_MS` terminates a parse that exceeds its preemptive wall-clock deadline; worker memory, global parser concurrency, queue size, and queue wait are bounded by the `PDF_PARSE_*` settings. A timeout or worker failure returns a typed error and never falls back to synchronous request-thread parsing. The event-loop responsiveness and worker lifecycle tests are in `packages/server/src/pdf-parse.test.ts` and `packages/server/src/pdf-parse-admission.test.ts`. |
+
+The gate also covers serving and cache behavior: PDF responses use
+`packages/server/src/pdf-serving.ts` for
+`Content-Disposition: attachment`, `Cache-Control: no-store`, and
+`X-Content-Type-Options: nosniff`; the client
+thumbnail cache is ciphertext under a per-device, non-extractable WebCrypto key,
+cleared on logout, asset deletion, renderer version change, and kill switch. The
+threat model's data-classification table is the source of truth for PDF bytes,
+thumbnails, extracted text, annotations, comment bodies, and render metrics; the
+short version is: PDF bytes stay under the existing per-asset envelope
+encryption, extracted text is memory-only, comment bodies and annotations are
+plaintext metadata in Postgres as comments are today, and no PDF content enters
+logs, metrics, or SSE events.
+
+## 9. Implementation order
 
 1. JWT verification and role enforcement.
 2. OpenBao client + document envelope encryption.

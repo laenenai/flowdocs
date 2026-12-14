@@ -161,8 +161,13 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('PATCH', '/api/documents/:id', 'owner'),
   document('DELETE', '/api/documents/:id', 'owner'),
   document('POST', '/api/documents/:id/assets', 'write'),
+  document('GET', '/api/documents/:id/assets', 'read'),
   document('GET', '/api/documents/:id/assets/:assetId', 'read'),
   document('DELETE', '/api/documents/:id/assets/:assetId', 'write'),
+  document('GET', '/api/documents/:id/assets/:assetId/annotations', 'read'),
+  document('POST', '/api/documents/:id/assets/:assetId/annotations', 'comment'),
+  document('PATCH', '/api/documents/:id/assets/:assetId/annotations/:annotationId', 'comment'),
+  document('DELETE', '/api/documents/:id/assets/:assetId/annotations/:annotationId', 'comment'),
   document('GET', '/api/documents/:id/markdown', 'read'),
   document('PUT', '/api/documents/:id/markdown', 'write'),
   document('GET', '/api/documents/:id/blocks', 'read'),
@@ -178,6 +183,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
   document('DELETE', '/api/documents/:id/translations/:language', 'write'),
   document('GET', '/api/documents/:id/search', 'read'),
   document('GET', '/api/documents/:id/comments', 'read'),
+  document('GET', '/api/documents/:id/comments/events', 'read'),
   document('POST', '/api/documents/:id/comments', 'comment'),
   document('GET', '/api/documents/:id/comments/:threadId/replies', 'read'),
   document('POST', '/api/documents/:id/comments/:threadId/replies', 'comment'),
@@ -212,6 +218,7 @@ const ALWAYS_DOCUMENT_ROUTES: TreeRouteCoverageEntry[] = [
 ];
 
 const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
+  {method: 'POST', path: '/api/pdf-documents', documentIdFrom: 'body', capability: 'write'},
   {method: 'POST', path: '/api/privacy/erasures', documentIdFrom: 'body', capability: 'tree-control'},
   {method: 'POST', path: '/api/privacy/erasures/:erasureId/approve', documentIdFrom: 'body', capability: 'tree-control'},
   {method: 'POST', path: '/api/privacy/holds', documentIdFrom: 'body', capability: 'tree-control'},
@@ -230,6 +237,7 @@ const ALWAYS_COLLECTION_ROUTES: TreeRouteCoverageEntry[] = [
   publicRoute('GET', '/metrics'),
   publicRoute('GET', '/api/health'),
   publicRoute('GET', '/api/ready'),
+  publicRoute('POST', '/api/csp-report'),
 ];
 
 const DOC_ROUTES = [

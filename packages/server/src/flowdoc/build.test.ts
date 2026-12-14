@@ -67,6 +67,7 @@ it('fails when a comment image anchor has no asset', async () => {
 it('writes stable entry order and a SHA-256 for every non-manifest file', async () => {
   const {bytes, manifest} = await buildFlowdoc(makeBuildInput({profile: 'archive'}));
   expect(Object.keys(manifest.checksums).sort()).toEqual([
+    'annotations.json',
     ASSET_PATH,
     'comments.json',
     'document.json',
@@ -103,6 +104,7 @@ describe('determinism and entry order (addendum)', () => {
     try {
       expect(zip.paths).toEqual([
         'manifest.json',
+        'annotations.json',
         ASSET_PATH,
         'comments.json',
         'document.json',

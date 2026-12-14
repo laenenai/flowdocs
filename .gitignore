@@ -17,3 +17,22 @@ coverage/
 
 # Local filesystem asset store (STORAGE_PROVIDER=local).
 .data/
+
+# Rust/WASM build output for the PDFium spike.
+packages/pdfium-wasm/target/
+packages/pdfium-wasm/pkg/
+
+# Optional 15 MiB preflight stress artifact; tests synthesize these bytes in memory.
+packages/pdfium-wasm/test-fixtures/security/quadratic-headers.pdf
+
+# Generated PDF gate-corpus fixtures (rebuild with node scripts/pdf-corpus/generate.mjs).
+packages/pdfium-wasm/test-fixtures/generated/
+
+# Fetched Tier 2 public PDF fixtures (rebuild with node scripts/pdf-corpus/fetch-public.mjs).
+packages/pdfium-wasm/test-fixtures/public/
+
+# Generated page-by-page PDF visual review artifacts (PNGs and contact sheet).
+reports/pdf-corpus-review/
+
+# Generated desktop/physical iPad PDF probe JSON reports.
+reports/ipad-probe/

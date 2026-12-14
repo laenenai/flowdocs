@@ -58,15 +58,19 @@ export function makeManifest(
     ],
     features: {
       images: true,
+      pdfs: false,
       hostAnchors: false,
       blockIds: true,
       comments: true,
+      pdfAnnotations: false,
       history: false,
       sealedBlocks: false,
     },
     requiredFeatures: ['images', 'blockIds', 'comments'],
     assets: [makeAsset()],
     comments: {included: true, file: 'comments.json', count: 2},
+    // Legacy v1 archives had no annotations.json declaration.
+    annotations: {included: false, file: null, count: 0},
     history: {included: false, file: null, versions: 0},
     checksumAlgorithm: 'sha256',
     checksums: {
