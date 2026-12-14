@@ -676,6 +676,7 @@ export function TreePage() {
             onRename={handleRename}
             onMove={handleMove}
             onRemove={handleRemove}
+            busy={busy}
           />
         </aside>
 

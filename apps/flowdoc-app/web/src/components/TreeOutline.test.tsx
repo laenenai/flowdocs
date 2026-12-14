@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TreeOutline, type TreeOutlineProps } from './TreeOutline';
@@ -54,6 +54,23 @@ function renderOutline(overrides: Partial<TreeOutlineProps> = {}) {
   };
   render(<TreeOutline {...props} />);
   return props;
+}
+
+function rowRect(element: Element, top = 100, height = 40): void {
+  element.getBoundingClientRect = () => ({
+    top, height, bottom: top + height, left: 0, right: 0, width: 0, x: 0, y: top,
+    toJSON: () => ({}),
+  }) as DOMRect;
+}
+
+function fireDrag(
+  element: Element,
+  type: 'dragstart' | 'dragover' | 'drop' | 'dragend' | 'dragleave',
+  clientY = 0,
+): void {
+  act(() => {
+    element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientY }));
+  });
 }
 
 describe('TreeOutline', () => {
@@ -190,5 +207,129 @@ describe('TreeOutline', () => {
     renderOutline({ nodes: [only], rootId: 'only' });
     expect(screen.getAllByRole('treeitem')).toHaveLength(1);
     expect(screen.getByText('Only section')).toBeTruthy();
+  });
+
+  it('renders a drag handle only on movable non-root rows', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const movable = node({
+      id: 'intro', parentId: 'root', position: 0, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } }),
+    });
+    const fixed = node({ id: 'fixed', parentId: 'root', position: 1, label: 'Fixed' });
+    renderOutline({ nodes: [root, movable, fixed] });
+    expect(screen.getByRole('button', { name: 'Move Intro' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Move Tree' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Move Fixed' })).toBeNull();
+  });
+
+  it('uses a private drag MIME type instead of plain text', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const intro = node({
+      id: 'intro', parentId: 'root', position: 0, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } }),
+    });
+    renderOutline({ nodes: [root, intro] });
+    const handle = screen.getByRole('button', { name: 'Move Intro' });
+    const setData = vi.fn();
+    act(() => {
+      const event = new MouseEvent('dragstart', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { setData, effectAllowed: '', dropEffect: '' },
+      });
+      handle.dispatchEvent(event);
+    });
+    expect(setData).toHaveBeenCalledWith('application/x-flowdoc-section', 'intro');
+    expect(setData).not.toHaveBeenCalledWith('text/plain', expect.anything());
+  });
+
+  it('drops before a sibling using the post-removal position', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const handleNode = authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } });
+    const intro = node({ id: 'intro', parentId: 'root', position: 1, label: 'Intro', authoring: handleNode });
+    const details = node({ id: 'details', parentId: 'root', position: 2, label: 'Details' });
+    const props = renderOutline({ nodes: [root, intro, details] });
+
+    const target = screen.getByRole('treeitem', { name: /Details/ });
+    rowRect(target, 100, 40);
+    fireDrag(screen.getByRole('button', { name: 'Move Intro' }), 'dragstart');
+    fireDrag(target, 'dragover', 105); // top quarter -> before
+    fireDrag(target, 'drop', 105);
+
+    expect(props.onMove).toHaveBeenCalledTimes(1);
+    expect(props.onMove).toHaveBeenCalledWith('intro', 'root', 0);
+  });
+
+  it('nests a drop in the middle of a row as its last child', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const handleNode = authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } });
+    const intro = node({ id: 'intro', parentId: 'root', position: 0, label: 'Intro', authoring: handleNode });
+    const details = node({ id: 'details', parentId: 'root', position: 1, label: 'Details' });
+    const child = node({ id: 'details-child', parentId: 'details', position: 0, label: 'Nested child' });
+    const props = renderOutline({ nodes: [root, intro, details, child] });
+
+    const target = screen.getByRole('treeitem', { name: /Details/ });
+    rowRect(target, 100, 40);
+    fireDrag(screen.getByRole('button', { name: 'Move Intro' }), 'dragstart');
+    fireDrag(target, 'dragover', 120); // middle -> nest
+    expect(screen.getByRole('status').textContent).toContain('Move Intro into Details');
+    expect(target.className).toContain('is-drop-nest');
+    fireDrag(target, 'drop', 120);
+
+    expect(props.onMove).toHaveBeenCalledWith('intro', 'details', 1);
+  });
+
+  it('does not move a section onto itself or a descendant', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const handleNode = authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } });
+    const intro = node({ id: 'intro', parentId: 'root', position: 0, label: 'Intro', authoring: handleNode });
+    const child = node({ id: 'child', parentId: 'intro', position: 0, label: 'Child' });
+    const props = renderOutline({ nodes: [root, intro, child] });
+
+    const target = screen.getByRole('treeitem', { name: /Child/ });
+    rowRect(target, 100, 40);
+    fireDrag(screen.getByRole('button', { name: 'Move Intro' }), 'dragstart');
+    fireDrag(target, 'dragover', 120);
+    fireDrag(target, 'drop', 120);
+
+    expect(props.onMove).not.toHaveBeenCalled();
+    expect(target.className).not.toMatch(/is-drop-/);
+  });
+
+  it('leaves the rendered order unchanged on drop', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const handleNode = authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } });
+    const intro = node({ id: 'intro', parentId: 'root', position: 0, label: 'Intro' });
+    const details = node({ id: 'details', parentId: 'root', position: 1, label: 'Details', authoring: handleNode });
+    const props = renderOutline({ nodes: [root, intro, details] });
+
+    const target = screen.getByRole('treeitem', { name: /Intro/ });
+    rowRect(target, 100, 40);
+    fireDrag(screen.getByRole('button', { name: 'Move Details' }), 'dragstart');
+    fireDrag(target, 'dragover', 105);
+    fireDrag(target, 'drop', 105);
+
+    expect(props.onMove).toHaveBeenCalledWith('details', 'root', 0);
+    const labels = screen.getAllByRole('treeitem').map((item) => item.textContent ?? '');
+    expect(labels[1]).toContain('Intro');
+    expect(labels[2]).toContain('Details');
+  });
+
+  it('does not start or complete a drag while busy', () => {
+    const root = node({ id: 'root', parentId: null, position: 0, label: 'Tree', authoring: authoring() });
+    const intro = node({
+      id: 'intro', parentId: 'root', position: 0, label: 'Intro',
+      authoring: authoring({ actions: { addChild: false, rename: false, reorder: true, reparent: true, remove: false, removeReason: null } }),
+    });
+    const details = node({ id: 'details', parentId: 'root', position: 1, label: 'Details' });
+    const props = renderOutline({ nodes: [root, intro, details], busy: true });
+
+    const handle = screen.getByRole('button', { name: 'Move Intro' });
+    expect(handle.getAttribute('draggable')).toBe('false');
+    const target = screen.getByRole('treeitem', { name: /Details/ });
+    rowRect(target, 100, 40);
+    fireDrag(handle, 'dragstart');
+    fireDrag(target, 'dragover', 105);
+    fireDrag(target, 'drop', 105);
+    expect(props.onMove).not.toHaveBeenCalled();
   });
 });

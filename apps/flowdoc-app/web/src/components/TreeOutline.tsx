@@ -2,7 +2,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { TreeSectionReviewState } from '../api/review';
 import type { TreeNode } from '../api/trees';
+import {
+  computeDropDestination,
+  isDraggableNode,
+  type DropKind,
+  type MoveDestination,
+} from './dragDropTarget';
 import { orderTreeNodes } from './treeOrder';
+
+/**
+ * Private drag type. The outline keeps identity in component state; setting
+ * only this type prevents a drag released outside the outline (e.g. over the
+ * Lexical document) from inserting the section id as text.
+ */
+const SECTION_DRAG_MIME = 'application/x-flowdoc-section';
 
 export type TreeOutlineStatus = {
   state: TreeSectionReviewState;
@@ -25,6 +38,8 @@ export type TreeOutlineProps = {
   onRename(nodeId: string, label: string): void;
   onMove(nodeId: string, parentId: string, position: number): void;
   onRemove(nodeId: string): void;
+  /** Disables dragging while a structural mutation is in flight. */
+  busy?: boolean;
 };
 
 function statusLabel(status: TreeOutlineStatus): string {
@@ -51,6 +66,7 @@ export function TreeOutline({
   onRename,
   onMove,
   onRemove,
+  busy = false,
 }: TreeOutlineProps) {
   const ordered = useMemo(() => orderTreeNodes(nodes, rootId), [nodes, rootId]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -61,6 +77,12 @@ export function TreeOutline({
   const [moveTargets, setMoveTargets] = useState<
     Record<string, { parentId: string; position: number }>
   >({});
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [drop, setDrop] = useState<{
+    targetId: string;
+    kind: DropKind;
+    destination: MoveDestination;
+  } | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
@@ -113,6 +135,79 @@ export function TreeOutline({
     setOpenMenuId(null);
   }
 
+  function clearDrag(): void {
+    setDraggedId(null);
+    setDrop(null);
+  }
+
+  function dropKindAt(element: HTMLElement, clientY: number): DropKind {
+    const rect = element.getBoundingClientRect();
+    const ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+    if (ratio < 0.25) return 'before';
+    if (ratio > 0.75) return 'after';
+    return 'nest';
+  }
+
+  function startDrag(event: React.DragEvent<HTMLButtonElement>, node: TreeNode): void {
+    if (busy || !isDraggableNode(node)) {
+      event.preventDefault();
+      return;
+    }
+    setOpenMenuId(null);
+    setRenamingId(null);
+    setDrop(null);
+    setDraggedId(node.id);
+    event.dataTransfer?.setData(SECTION_DRAG_MIME, node.id);
+    if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+  }
+
+  function overDrag(event: React.DragEvent<HTMLLIElement>, node: TreeNode): void {
+    if (draggedId === null || busy) return;
+    const kind = dropKindAt(event.currentTarget, event.clientY);
+    const destination = computeDropDestination({
+      nodes,
+      rootId,
+      draggedId,
+      targetId: node.id,
+      kind,
+    });
+    if (destination === null) {
+      setDrop(null);
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer !== null && event.dataTransfer !== undefined) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    setDrop({ targetId: node.id, kind, destination });
+  }
+
+  function endDrag(event: React.DragEvent<HTMLLIElement>, node: TreeNode): void {
+    event.preventDefault();
+    if (draggedId !== null && drop !== null && drop.targetId === node.id) {
+      onMove(draggedId, drop.destination.parentId, drop.destination.position);
+    }
+    clearDrag();
+  }
+
+  function leaveDrag(event: React.DragEvent<HTMLLIElement>): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setDrop(null);
+  }
+
+  function dragAnnouncement(): string {
+    if (draggedId === null || drop === null) return '';
+    const dragged = nodes.find((node) => node.id === draggedId);
+    const target = nodes.find((node) => node.id === drop.targetId);
+    if (dragged === undefined || target === undefined) return '';
+    return drop.kind === 'nest'
+      ? `Move ${dragged.label} into ${target.label}`
+      : `Move ${dragged.label} ${drop.kind} ${target.label}`;
+  }
+
   function handleRowKey(event: React.KeyboardEvent<HTMLButtonElement>, index: number, node: TreeNode): void {
     const buttons = [...rowRefs.current.values()];
     if (event.key === 'ArrowDown') {
@@ -149,10 +244,14 @@ export function TreeOutline({
 
   return (
     <nav className="tree-outline" aria-label="FlowDoc structure">
+      <p className="tree-outline-drag-status" role="status" aria-live="polite">
+        {dragAnnouncement()}
+      </p>
       <ul className="tree-outline-list" role="tree">
         {rows.map(({ node, depth, childCount }, index) => {
           const authoring = node.authoring;
           const actions = authoring?.actions;
+          const draggable = isDraggableNode(node);
           const options = authoring?.addOptions ?? [];
           const choice = addChoice[node.id] ?? 0;
           const option = options[choice] ?? options[0];
@@ -168,13 +267,30 @@ export function TreeOutline({
           return (
             <li
               key={node.id}
-              className={`tree-outline-row${selected ? ' is-selected' : ''}${visible && !selected ? ' is-visible' : ''}`}
+              className={`tree-outline-row${selected ? ' is-selected' : ''}${visible && !selected ? ' is-visible' : ''}${drop?.targetId === node.id ? ` is-drop-${drop.kind}` : ''}`}
               style={{ paddingLeft: `${depth * 1.25}rem` }}
               role="treeitem"
               aria-level={depth + 1}
               aria-current={selected ? 'true' : undefined}
+              onDragOver={(event) => overDrag(event, node)}
+              onDrop={(event) => endDrag(event, node)}
+              onDragLeave={leaveDrag}
             >
               <div className="tree-outline-main">
+                {draggable ? (
+                  <button
+                    type="button"
+                    className="tree-outline-drag-handle"
+                    draggable={!busy}
+                    aria-label={`Move ${node.label}`}
+                    onDragStart={(event) => startDrag(event, node)}
+                    onDragEnd={clearDrag}
+                  >
+                    ⠿
+                  </button>
+                ) : (
+                  <span className="tree-outline-drag-spacer" aria-hidden="true" />
+                )}
                 {childCount > 0 ? (
                   <button
                     type="button"
